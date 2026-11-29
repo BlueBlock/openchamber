@@ -12,7 +12,9 @@ import type {
 } from '@/lib/api/types';
 import { getDeferredSafeStorage, listStorageKeys } from '@/stores/utils/safeStorage';
 import { getRuntimeKey } from '@/lib/runtime-switch';
-import { GitDirectoriesUnsupportedError, listGitDirectories } from '@/lib/gitApiHttp';
+import { GitDirectoriesUnsupportedError, listGitDirectories, type GitDirectoriesListing } from '@/lib/gitDirectories';
+import { mergeGitStatus } from './gitStatusMerge';
+import { selectNestedRepos, type NestedRepoDiscoveryEntry } from './nestedRepoDiscovery';
 import { notifyGitStatusInvalidated, subscribeGitStatusInvalidations } from '@/lib/gitStatusInvalidation';
 import { GitRepositoryUnreadableError } from '@/lib/gitRepositoryUnreadable';
 import { getWorktreeBootstrapState } from '@/lib/worktrees/worktreeBootstrap';
@@ -34,7 +36,7 @@ const DIFF_CACHE_MAX_GLOBAL_ENTRIES = 200;
 type GitStatusFetchMode = 'full' | 'light';
 type GitStatusRequestOptions = { mode?: 'light'; fresh?: boolean };
 
-export type NestedRepoDiscovery = string[] | null | 'unsupported';
+export type { NestedRepoDiscovery } from './nestedRepoDiscovery';
 
 type CachedGitDiff = {
   original: string;
@@ -98,7 +100,7 @@ interface GitStore {
 
   setLogMaxCount: (directory: string, maxCount: number) => void;
 
-  nestedReposByRoot: Map<string, NestedRepoDiscovery>;
+  nestedReposByRoot: Map<string, NestedRepoDiscoveryEntry>;
   nestedRepoSelection: Map<string, string>;
   autoNestedRepoSelections: Set<string>;
   staleClearedSelections: Map<string, Set<string>>;
@@ -809,7 +811,8 @@ export const useGitStore = create<GitStore>()(
             if (getWorktreeBootstrapState(directory)?.status === 'pending') return false;
 
             const latestState = get().directories.get(directory) ?? createEmptyDirectoryState();
-            if (hasStatusChanged(latestState.status, newStatus)) {
+            const mergedStatus = mergeGitStatus(latestState.status, newStatus);
+            if (hasStatusChanged(latestState.status, mergedStatus)) {
               statusChanged = true;
               const newDirectories = new Map(get().directories);
               const currentDirState = newDirectories.get(directory) ?? createEmptyDirectoryState();
@@ -836,18 +839,6 @@ export const useGitStore = create<GitStore>()(
               if (hasFileContentChange) {
                 bumpDiffFetchGeneration(directory);
               }
-
-              const mergedStatus = {
-                ...newStatus,
-                diffStats:
-                  newStatus.diffStats === undefined && currentDirState.status?.diffStats !== undefined
-                    ? currentDirState.status.diffStats
-                    : newStatus.diffStats,
-                upstreamComparison:
-                  newStatus.upstreamComparison === undefined
-                    ? currentDirState.status?.upstreamComparison
-                    : newStatus.upstreamComparison,
-              };
 
               newDirectories.set(directory, {
                 ...currentDirState,
@@ -1359,25 +1350,24 @@ export const useGitStore = create<GitStore>()(
         }
 
         const discovery = (async () => {
-          let repositories: string[] | null = null;
+          let listing: GitDirectoriesListing | null = null;
           let unsupported = false;
           try {
-            repositories = await listGitDirectories(root);
+            listing = await listGitDirectories(root);
           } catch (error) {
             if (error instanceof GitDirectoriesUnsupportedError) {
               unsupported = true;
             } else {
               console.error('Failed to discover nested git repositories:', error);
             }
-            repositories = null;
           }
 
           if (runtimeKey !== getRuntimeKey() || runtimeGeneration !== gitRuntimeGeneration) return;
 
           const previous = get().nestedReposByRoot.get(root);
-          const nextValue: NestedRepoDiscovery = unsupported
+          const nextValue: NestedRepoDiscoveryEntry = unsupported
             ? (previous ?? 'unsupported')
-            : (repositories ?? previous ?? null);
+            : (listing ?? previous ?? null);
           const next = new Map(get().nestedReposByRoot);
           next.set(root, nextValue);
           set({ nestedReposByRoot: next });
@@ -1552,10 +1542,7 @@ export const useEffectiveGitDirectory = (root: string | null) => {
 };
 
 export const useNestedRepos = (root: string | null) => {
-  return useGitStore((state) => {
-    if (!root) return undefined;
-    return state.nestedReposByRoot.get(root);
-  });
+  return useGitStore((state) => (root ? selectNestedRepos(state, root) : undefined));
 };
 
 export const useNestedRepoSelection = (root: string | null) => {

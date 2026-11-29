@@ -64,11 +64,13 @@ interface MultiFileDiffEntryProps {
     initialDiffData?: DiffData | null;
     comparisonDiff?: ComparisonDiffResult;
     commentOrigin?: DiffCommentOrigin;
+    commentLabel?: string;
     onRetryComparisonDiff?: () => void;
     loadFullComparisonDiff?: (filePath: string) => Promise<ComparisonDiffResult>;
     fullContext?: boolean;
     readOnlyActions?: boolean;
     hunkActionsEnabled?: boolean;
+    onHunkAction?: (path: string, action: HunkDiffAction) => void;
     contentRevision?: number;
     registerViewerRef?: (path: string, handle: PierreDiffViewerHandle | null) => void;
     onFindWordRequest?: (path: string, request: DiffFindWordRequest) => void;
@@ -104,11 +106,13 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
     initialDiffData = null,
     comparisonDiff: rangeComparisonDiff,
     commentOrigin,
+    commentLabel,
     onRetryComparisonDiff,
     loadFullComparisonDiff,
     fullContext = false,
     readOnlyActions = false,
     hunkActionsEnabled = false,
+    onHunkAction,
     contentRevision = 0,
     registerViewerRef,
     onFindWordRequest,
@@ -122,7 +126,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
 }) => {
     const { t } = useI18n();
     const { git } = useRuntimeAPIs();
-    const wholeFileComment = useWholeFileComment({ fileLabel: file.path, origin: commentOrigin });
+    const wholeFileComment = useWholeFileComment({ fileLabel: commentLabel ?? file.path, origin: commentOrigin });
     const cachedDiff = useGitStore(
         React.useCallback((state) => {
             return state.directories.get(directory)?.diffCache.get(file.path) ?? null;
@@ -401,6 +405,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
         if (mutationInFlight.current) return;
         mutationInFlight.current = true;
         const runtimeKey = getRuntimeKey();
+        onHunkAction?.(file.path, action);
         setHunkAction({ index: hunkIndex, action });
         try {
             const hunkMutation = action === 'stage'
@@ -425,7 +430,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
             mutationInFlight.current = false;
             setHunkAction((current) => (current?.index === hunkIndex && current.action === action ? null : current));
         }
-    }, [actionPatch, confirmDiscard, hunkEligible, isLoading, diffLoadFailure, directory, fetchStatus, file.path, git, hunkAction, invalidatePatch, staged, t]);
+    }, [actionPatch, confirmDiscard, hunkEligible, isLoading, diffLoadFailure, directory, fetchStatus, file.path, git, hunkAction, invalidatePatch, onHunkAction, staged, t]);
 
     const hunkAnchors = React.useMemo(() => hunkEligible && actionPatch !== null ? getPatchHunkAnchors(actionPatch) : [], [actionPatch, hunkEligible]);
     const renderHunkActions = React.useCallback((index: number, revealed: boolean) => (
@@ -500,6 +505,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
             className="scroll-mt-9"
             data-review-file-path={onToggleReviewed ? file.path : undefined}
             data-review-file-staged={onToggleReviewed && staged ? '' : undefined}
+            data-review-file-directory={onToggleReviewed ? directory : undefined}
         >
             <div className={cn(
                 isExpanded
@@ -696,6 +702,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
                             <InlineDiffViewer
                                 filePath={file.path}
                                 diff={diffData}
+                                commentLabel={commentLabel}
                                 commentOrigin={commentOrigin}
                                 staged={staged}
                                 renderSideBySide={renderSideBySide}
