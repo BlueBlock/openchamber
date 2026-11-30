@@ -266,9 +266,14 @@ so one wait shows one line, and appears only once the creation has taken
 300 ms, `useShownAfter`, so a fast server never flashes it), the goal (`SessionGoalRow`), a
 review loop and, once it ends, its result until dismissed, a dispute unfolding in place (`AutoReviewStrip`), the pull requests the agent waits on with Stop watching, several collapsed into a count (`PullRequestWatchStrip`), background commands, a staged revert
 (`RevertedMessagesStrip`), the queue (`QueuedMessagesStrip`),
-the "looks done" hint or the review offer, the suggestion
-(`SessionSuggestionChip`), and the agent notice. BTW hides the other top rows.
-A pending form, a nonempty queue, composer content and a new-session draft hide the suggestion; a
+the "looks done" hint or the review offer, on mobile the suggestion
+(`SessionSuggestionChip`), and the agent notice. On desktop the suggestion
+renders inline as muted ghost text inside the empty composer
+(`ComposerSuggestionGhost`, accepted with plain `Tab` or a click on its keycap,
+and dismissed with `Escape`) rather than a top strip; `Shift+Tab` and `Tab`
+with non-empty input keep cycling agents. BTW hides the other top rows. A
+pending form, a nonempty queue, composer content, active dictation, an open
+autocomplete, and a new-session draft hide the suggestion; a
 new-session draft also hides the queue.
 
 The agent notice compares the prompt agent with the recorded agent for this

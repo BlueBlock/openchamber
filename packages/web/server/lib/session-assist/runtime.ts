@@ -12,10 +12,18 @@ import type { createSessionLineage } from '../session-lineage.js';
 import type { TurnEndInput, TurnNotificationTargets, TurnNotificationVerdict } from '../session-work/runtime.js';
 import { fittingChars } from '../small-model/input-budget.js';
 import type { describeSmallModel, generateSmallModelText } from '../small-model/index.js';
+import type { SessionMetadata } from '../openchamber-sessions/session-metadata-store.js';
 
 export interface SessionAssist {
   recap: string;
   suggestion: string;
+  forMessageID: string;
+  generatedAt: number;
+}
+
+export interface SessionAssistPatch {
+  recap?: string;
+  suggestion?: string;
   forMessageID: string;
   generatedAt: number;
 }
@@ -29,7 +37,8 @@ export interface SessionAssistOptions {
   }>;
   getTargets?: () => AssistTargets & Partial<TurnNotificationTargets>;
   quietMs?: number;
-  persistSessionAssist?: ((sessionId: string, directory: string | undefined, assist: SessionAssist | null) => void) | null;
+  suggestionQuietMs?: number;
+  persistSessionAssist?: ((sessionId: string, directory: string | undefined, assist: SessionAssistPatch | null) => void) | null;
   isSessionArchived?: (sessionId: string) => Promise<boolean>;
   evaluateTurn?: ((input: TurnEndInput) => Promise<AssistTargets | null>) | null;
   lineage?: Pick<ReturnType<typeof createSessionLineage>, 'remember' | 'isChild'> | null;
@@ -67,11 +76,51 @@ interface FailureFields {
 const hasFailureFields = (value: unknown): value is FailureFields => value != null;
 const isJsonObject = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 
+interface TimerEntry {
+  timer: ReturnType<typeof setTimeout>;
+  armedAt: number;
+}
+
+interface SessionTimers {
+  recap?: TimerEntry;
+  suggestion?: TimerEntry;
+}
+
 interface PendingRun {
   directory: string;
   armedAt: number;
   allowed: AssistTargets;
 }
+
+export const mergeAssistMetadataPatch = (
+  current: SessionMetadata | undefined,
+  assist: SessionAssistPatch | null,
+): SessionMetadata | null => {
+  const namespace = isJsonObject(current?.openchamber) ? current.openchamber : null;
+  const prev = namespace && isJsonObject(namespace.assist) ? namespace.assist : null;
+  if (assist === null) {
+    return prev ? { openchamber: { assist: null } } : null;
+  }
+  if (prev && prev.forMessageID === assist.forMessageID) {
+    const nextAssist: SessionAssistPatch = {
+      forMessageID: assist.forMessageID,
+      generatedAt: assist.generatedAt,
+    };
+    if (assist.recap !== undefined) nextAssist.recap = assist.recap;
+    if (assist.suggestion !== undefined) nextAssist.suggestion = assist.suggestion;
+    return { openchamber: { assist: nextAssist } };
+  }
+  return {
+    openchamber: {
+      assist: {
+        recap: assist.recap ?? '',
+        suggestion: assist.suggestion ?? '',
+        forMessageID: assist.forMessageID,
+        generatedAt: assist.generatedAt,
+      },
+    },
+  };
+};
 
 const OPENCHAMBER_SETTINGS_FILE = path.join(
   process.env.OPENCHAMBER_DATA_DIR
@@ -91,6 +140,7 @@ const getSessionAssistTargets = () => {
 };
 
 const IDLE_QUIET_MS = 60_000;
+const SUGGESTION_QUIET_MS = 0;
 const RECAP_CHAR_LIMIT = 320;
 const SUGGESTION_CHAR_LIMIT = 500;
 const FETCH_TIMEOUT_MS = 5_000;
@@ -164,13 +214,14 @@ export const createSessionAssistRuntime = ({
   getSmallModelService,
   getTargets = getSessionAssistTargets,
   quietMs = IDLE_QUIET_MS,
+  suggestionQuietMs = SUGGESTION_QUIET_MS,
   persistSessionAssist = null,
   isSessionArchived = async () => false,
   evaluateTurn = null,
   lineage = null,
   onPendingChange = () => {},
 }: SessionAssistOptions) => {
-  const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; armedAt: number }>();
+  const timers = new Map<string, SessionTimers>();
   const gates = new Map<string, { armedAt: number }>();
   const inflight = new Map<string, { controller: AbortController; armedAt: number }>();
   const ready = new Map<string, PendingRun>();
@@ -178,8 +229,25 @@ export const createSessionAssistRuntime = ({
   const announced = new Map<string, string>();
   let stopped = false;
 
+  const hasActiveTimer = (sessionId: string) => {
+    const existing = timers.get(sessionId);
+    return Boolean(existing?.recap || existing?.suggestion);
+  };
+
+  const earliestArmedAt = (sessionId: string) => {
+    const existing = timers.get(sessionId);
+    const candidates = [
+      existing?.recap?.armedAt,
+      existing?.suggestion?.armedAt,
+      gates.get(sessionId)?.armedAt,
+      inflight.get(sessionId)?.armedAt,
+      ready.get(sessionId)?.armedAt,
+    ].filter((value): value is number => value !== undefined);
+    return candidates.length > 0 ? Math.min(...candidates) : undefined;
+  };
+
   const announce = (sessionId: string, directory = '') => {
-    const pending = !stopped && (gates.has(sessionId) || timers.has(sessionId)
+    const pending = !stopped && (gates.has(sessionId) || hasActiveTimer(sessionId)
       || inflight.has(sessionId) || ready.has(sessionId));
     if (pending === announced.has(sessionId)) return;
     const announcedDirectory = pending ? directory : announced.get(sessionId);
@@ -188,16 +256,17 @@ export const createSessionAssistRuntime = ({
     onPendingChange({ sessionId, directory: announcedDirectory, pending });
   };
 
-  const clearTimer = (sessionId: string) => {
+  const clearTimers = (sessionId: string) => {
     const existing = timers.get(sessionId);
     if (existing) {
-      clearTimeout(existing.timer);
+      if (existing.recap) clearTimeout(existing.recap.timer);
+      if (existing.suggestion) clearTimeout(existing.suggestion.timer);
       timers.delete(sessionId);
     }
   };
 
   const invalidate = (sessionId: string) => {
-    clearTimer(sessionId);
+    clearTimers(sessionId);
     gates.delete(sessionId);
     ready.delete(sessionId);
     inflight.get(sessionId)?.controller.abort();
@@ -294,7 +363,9 @@ export const createSessionAssistRuntime = ({
     checkCurrent();
     const structured = extractJsonObject(generated?.text);
     let recap = targets.recap && isString(structured?.recap) ? structured.recap.trim().slice(0, RECAP_CHAR_LIMIT) : '';
-    let suggestion = targets.suggestion && isString(structured?.suggestion) ? structured.suggestion.trim().slice(0, SUGGESTION_CHAR_LIMIT) : '';
+    let suggestion = targets.suggestion && isString(structured?.suggestion)
+      ? structured.suggestion.replace(/\s+/g, ' ').trim().slice(0, SUGGESTION_CHAR_LIMIT)
+      : '';
     const hasCyrillic = (text: string) => /[\u0400-\u04FF]/.test(text);
     const hasCjk = (text: string) => /[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(text);
     const scriptMismatch = (text: string) => prompt.language && ((hasCyrillic(text) && !hasCyrillic(prompt.language))
@@ -314,19 +385,37 @@ export const createSessionAssistRuntime = ({
     if (!enabled.recap || !allowed.recap) recap = '';
     if (!enabled.suggestion || !allowed.suggestion) suggestion = '';
     if (!recap && !suggestion) return;
-    await persistSessionAssist?.(sessionId, directory, {
-      recap,
-      suggestion,
+    const assistPatch: SessionAssistPatch = {
       forMessageID: last.id,
       generatedAt: Date.now(),
-    });
+    };
+    if (recap) assistPatch.recap = recap;
+    if (suggestion) assistPatch.suggestion = suggestion;
+    await persistSessionAssist?.(sessionId, directory, assistPatch);
+    if (signal.aborted) {
+      if (!stopped) {
+        Promise.resolve(persistSessionAssist?.(sessionId, directory, null))
+          .catch(() => console.warn('[session-assist] failed to retire an aborted assist'));
+      }
+      return;
+    }
     persisted.set(sessionId, directory);
   };
 
   const startGeneration = (sessionId: string, directory: string, armedAt: number, allowed: AssistTargets) => {
     if (stopped) return;
     if (inflight.has(sessionId)) {
-      ready.set(sessionId, { directory, armedAt, allowed });
+      const existingReady = ready.get(sessionId);
+      ready.set(sessionId, existingReady && existingReady.armedAt === armedAt
+        ? {
+            directory,
+            armedAt,
+            allowed: {
+              recap: existingReady.allowed.recap || allowed.recap,
+              suggestion: existingReady.allowed.suggestion || allowed.suggestion,
+            },
+          }
+        : { directory, armedAt, allowed });
       return;
     }
     const controller = new AbortController();
@@ -346,22 +435,58 @@ export const createSessionAssistRuntime = ({
       });
   };
 
-  const armTimer = (sessionId: string, directory: string, armedAt: number, allowed: AssistTargets) => {
-    clearTimer(sessionId);
+  const armTargetTimer = (
+    key: 'recap' | 'suggestion',
+    delayMs: number,
+    sessionId: string,
+    directory: string,
+    armedAt: number,
+    allowed: AssistTargets,
+  ) => {
+    const entry = timers.get(sessionId) ?? {};
+    if (entry[key]) clearTimeout(entry[key].timer);
     const timer = setTimeout(() => {
-      timers.delete(sessionId);
+      const current = timers.get(sessionId);
+      if (current) {
+        delete current[key];
+        if (!current.recap && !current.suggestion) timers.delete(sessionId);
+      }
       startGeneration(sessionId, directory, armedAt, allowed);
       announce(sessionId);
-    }, quietMs);
+    }, delayMs);
     timer.unref?.();
-    timers.set(sessionId, { timer, armedAt });
+    entry[key] = { timer, armedAt };
+    timers.set(sessionId, entry);
+  };
+
+  const scheduleTargets = (sessionId: string, directory: string, armedAt: number, enabled: AssistTargets, allowed: AssistTargets) => {
+    const wantRecap = enabled.recap && allowed.recap;
+    const wantSuggestion = enabled.suggestion && allowed.suggestion;
+    if (!wantRecap && !wantSuggestion) {
+      announce(sessionId);
+      return;
+    }
+    if (wantRecap && wantSuggestion && suggestionQuietMs >= quietMs) {
+      if (quietMs <= 0) startGeneration(sessionId, directory, armedAt, { recap: true, suggestion: true });
+      else armTargetTimer('recap', quietMs, sessionId, directory, armedAt, { recap: true, suggestion: true });
+      announce(sessionId, directory);
+      return;
+    }
+    if (wantSuggestion) {
+      if (suggestionQuietMs <= 0) startGeneration(sessionId, directory, armedAt, { recap: false, suggestion: true });
+      else armTargetTimer('suggestion', suggestionQuietMs, sessionId, directory, armedAt, { recap: false, suggestion: true });
+    }
+    if (wantRecap) {
+      if (quietMs <= 0) startGeneration(sessionId, directory, armedAt, { recap: true, suggestion: false });
+      else armTargetTimer('recap', quietMs, sessionId, directory, armedAt, { recap: true, suggestion: false });
+    }
     announce(sessionId, directory);
   };
 
   const ALL_FIELDS = { recap: true, suggestion: true };
 
   const onTurnEnd = (sessionId: string, directory: string, notificationReplyId: string | undefined) => {
-    clearTimer(sessionId);
+    clearTimers(sessionId);
     const armedAt = Date.now();
     const enabled = getTargets();
     const notifications = notificationReplyId ? {
@@ -376,7 +501,7 @@ export const createSessionAssistRuntime = ({
       if (!classify) return;
     }
     if (!evaluateTurn) {
-      if (hasAssist) armTimer(sessionId, directory, armedAt, ALL_FIELDS);
+      if (hasAssist) scheduleTargets(sessionId, directory, armedAt, enabled, ALL_FIELDS);
       return;
     }
     const gate = { armedAt };
@@ -396,9 +521,7 @@ export const createSessionAssistRuntime = ({
       .then((allowed) => {
         if (stopped || gates.get(sessionId) !== gate) return;
         gates.delete(sessionId);
-        const fields = allowed ?? ALL_FIELDS;
-        if (fields.recap || fields.suggestion) armTimer(sessionId, directory, armedAt, fields);
-        announce(sessionId);
+        scheduleTargets(sessionId, directory, armedAt, getTargets(), allowed ?? ALL_FIELDS);
         return;
       });
     if (classify) return evaluated.then(() => verdict);
@@ -427,16 +550,14 @@ export const createSessionAssistRuntime = ({
     }
     const userMessage = extractUserMessage(payload);
     if (userMessage) {
-      const since = timers.get(userMessage.sessionId)?.armedAt
-        ?? gates.get(userMessage.sessionId)?.armedAt
-        ?? inflight.get(userMessage.sessionId)?.armedAt;
+      const since = earliestArmedAt(userMessage.sessionId);
       if (since !== undefined && userMessage.createdAt >= since) invalidate(userMessage.sessionId);
     }
   };
 
   const stop = () => {
     stopped = true;
-    for (const sessionId of timers.keys()) clearTimer(sessionId);
+    for (const sessionId of timers.keys()) clearTimers(sessionId);
     gates.clear();
     ready.clear();
     for (const { controller } of inflight.values()) controller.abort();

@@ -33,6 +33,7 @@ import type { useComposerControls } from './useComposerControls';
 import type { useComposerCompletions } from './useComposerCompletions';
 import type { useComposerColumn } from './useComposerColumn';
 import type { useComposerAutocompleteState } from './useComposerAutocompleteState';
+import type { useComposerSuggestion } from './useComposerSuggestion';
 import { ParallelComposerStrip } from '../../composer/parallel/ParallelComposerStrip';
 import { BtwPanel } from '../../btw/BtwPanel';
 import { ActiveEditorFileSuggestion } from '../../FileAttachment';
@@ -49,6 +50,7 @@ import { MobileCommentComposer } from '../../composer/comment/MobileCommentCompo
 import { ComposerDraftTargets } from '../../composer/ui/ComposerDraftTargets';
 import { ComposerAutocompletePopups } from '../../composer/ui/ComposerAutocompletePopups';
 import { ComposerFooter } from '../../composer/ui/ComposerFooter';
+import { ComposerSuggestionGhost } from '../../composer/ui/ComposerSuggestionGhost';
 import { MobilePillComposer } from '../../composer/ui/MobilePillComposer';
 import { PromptHistorySearchPanel } from '../../composer/ui/PromptHistorySearchPanel';
 import { LargeTextPasteChoice } from '../../composer/ui/LargeTextPasteChoice';
@@ -100,6 +102,7 @@ type Dependencies = {
     paste: Pick<ReturnType<typeof useComposerPaste>, 'handlePaste'>;
     dictation: Pick<ReturnType<typeof useComposerDictation>, 'handleDictationInsert' | 'handleDictationInsertAndSend' | 'markDictationStart' | 'recordingActive'>;
     selection: Pick<ReturnType<typeof useComposerSelection>, 'effectiveBtwSelection' | 'btwModelSelectorOpen' | 'setBtwModelSelectorOpen' | 'pinnedComposerSelection'>;
+    suggestion: Pick<ReturnType<typeof useComposerSuggestion>, 'inlineSuggestion' | 'applyAssistSuggestion'>;
 };
 
 export function renderComposerForm({
@@ -108,6 +111,7 @@ export function renderComposerForm({
     sendActions, expansion, preferences, draftTarget, controls, props, mobileShell: mobile, language,
     sendAvailability, runtime, referenceActions, rows, filePicker, referencePicker, editorActions,
     completions, fileDrop, parallelRun: parallelControls, editorHandlers, paste, dictation, selection,
+    suggestion,
 }: Dependencies) {
     const { setPromptHistorySearchForm, promptHistorySearch } = historySearchState;
     const { largeTextPasteGesture, largeTextPasteOffer } = largePasteState;
@@ -190,6 +194,7 @@ export function renderComposerForm({
     const {
         effectiveBtwSelection, btwModelSelectorOpen, setBtwModelSelectorOpen, pinnedComposerSelection,
     } = selection;
+    const { inlineSuggestion, applyAssistSuggestion } = suggestion;
 
     return (
         <form
@@ -461,13 +466,15 @@ export function renderComposerForm({
                                 onSelectionChange={handleEditorSelectionChange}
                                 onFocus={mobileShell.onEditorFocus}
                                 onBlur={handleEditorBlur}
-                                placeholder={isBtwActive
-                                    ? t('chat.btw.mainComposerPlaceholder')
-                                    : currentSessionId || newSessionDraftOpen
-                                        ? inputMode === 'shell'
-                                            ? t('chat.chatInput.placeholder.shell')
-                                            : t(useCompactChatPlaceholder ? 'chat.chatInput.placeholder.chatCompact' : 'chat.chatInput.placeholder.chat')
-                                        : t('chat.chatInput.placeholder.selectSession')}
+                                placeholder={inlineSuggestion
+                                    ? ''
+                                    : isBtwActive
+                                        ? t('chat.btw.mainComposerPlaceholder')
+                                        : currentSessionId || newSessionDraftOpen
+                                            ? inputMode === 'shell'
+                                                ? t('chat.chatInput.placeholder.shell')
+                                                : t(useCompactChatPlaceholder ? 'chat.chatInput.placeholder.chatCompact' : 'chat.chatInput.placeholder.chat')
+                                            : t('chat.chatInput.placeholder.selectSession')}
                                 editable={Boolean(currentSessionId || newSessionDraftOpen)}
                                 autoCorrect={composerAutoCorrect({ isMobile })}
                                 autoCapitalize={isMobile ? 'sentences' : 'none'}
@@ -489,6 +496,9 @@ export function renderComposerForm({
                                     inputMode === 'shell' ? 'font-mono' : 'typography-markdown md:typography-ui-label',
                                 )}
                             />
+                            {inlineSuggestion ? (
+                                <ComposerSuggestionGhost suggestion={inlineSuggestion} onApply={applyAssistSuggestion} />
+                            ) : null}
                         </div>
                     </div>
                     <ComposerFooter

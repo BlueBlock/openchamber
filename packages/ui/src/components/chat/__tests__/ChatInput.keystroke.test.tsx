@@ -451,7 +451,11 @@ const PINNED_SESSION_ID = 'ses_pinned';
 /** Mounts the composer on a fixed session (and a pinned column when asked) and sets its draft text to `draftText`. */
 const mountComposer = async (draftText: string, { pinned = false } = {}): Promise<MountedComposer> => {
   useDirectoryStore.setState({ currentDirectory: '/workspace' });
-  useSessionUIStore.setState({ currentSessionId: SEARCH_SESSION_ID, currentSessionDirectory: '/workspace' });
+  useSessionUIStore.setState({
+    currentSessionId: SEARCH_SESSION_ID,
+    currentSessionDirectory: '/workspace',
+    newSessionDraft: { ...useSessionUIStore.getState().newSessionDraft, open: false },
+  });
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -950,5 +954,134 @@ test('an outage blocks Enter and preserves the draft but the shared Stop path st
     useConnectionRecoveryStore.setState({ actionsUnavailable: false });
     useSessionUIStore.setState({ sendMessage });
     useConfigStore.setState({ isConnected: config.isConnected, connectionPhase: config.connectionPhase, currentProviderId: config.currentProviderId, currentModelId: config.currentModelId });
+  }
+});
+
+const seedSuggestionSession = async (suggestion: string | null, forMessageID = 'msg_a') => {
+  const store = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+  const record: Session = {
+    ...streamedSession(20),
+    id: SEARCH_SESSION_ID,
+    time: { created: 1, updated: 20, idle: 10 },
+  };
+  if (suggestion) {
+    record.metadata = {
+      openchamber: {
+        assist: { recap: '', suggestion, forMessageID, generatedAt: 20 },
+      },
+    };
+  }
+  await act(async () => {
+    store.setState({ session: [record] });
+  });
+};
+
+const setupPrimaryAgents = () => {
+  const prev = useConfigStore.getState();
+  useConfigStore.setState({
+    currentAgentName: 'build',
+    agents: [
+      { id: 'build', name: 'build', displayName: 'Build', mode: 'primary', hidden: false, request: { settings: {}, headers: {}, body: {} }, permissions: [] },
+      { id: 'plan', name: 'plan', displayName: 'Plan', mode: 'primary', hidden: false, request: { settings: {}, headers: {}, body: {} }, permissions: [] },
+    ],
+  });
+  return () => useConfigStore.setState({ currentAgentName: prev.currentAgentName, agents: prev.agents });
+};
+
+test('inline prompt suggestion renders ghost text, accepts on Tab, and sends on immediate Enter', async () => {
+  const restoreAgents = setupPrimaryAgents();
+  const sent: string[] = [];
+  const sendMessage = useSessionUIStore.getState().sendMessage;
+  const config = useConfigStore.getState();
+  useSessionUIStore.setState({ sendMessage: async (content: string) => { sent.push(content); } });
+  useConfigStore.setState({ currentProviderId: 'provider', currentModelId: 'model' });
+  const composer = await mountComposer('');
+  try {
+    await seedSuggestionSession('Run the unit tests');
+    const ghost = composer.container.querySelector('[data-composer-suggestion-ghost="true"]');
+    expect(ghost?.textContent).toContain('Run the unit tests');
+    expect(ghost?.textContent).toContain('Tab');
+    expect(composer.view.contentDOM.getAttribute('aria-placeholder')).toBe('');
+
+    // Tab followed by Enter in the same turn accepts without cycling the agent and sends it.
+    await act(async () => {
+      composer.view.contentDOM.dispatchEvent(keyEvent('Tab'));
+      expect(useConfigStore.getState().currentAgentName).toBe('build');
+      expect(composer.view.state.doc.toString()).toBe('Run the unit tests');
+      expect(composer.view.state.selection.main.head).toBe('Run the unit tests'.length);
+      composer.view.contentDOM.dispatchEvent(keyEvent('Enter'));
+    });
+    await flushFrames();
+
+    expect(sent).toEqual(['Run the unit tests']);
+    expect(composer.view.state.doc.toString()).toBe('');
+  } finally {
+    await unmountComposer(composer);
+    restoreAgents();
+    useSessionUIStore.setState({ sendMessage });
+    useConfigStore.setState({ currentProviderId: config.currentProviderId, currentModelId: config.currentModelId });
+  }
+});
+
+test('Shift+Tab and Tab with draft text keep cycling agents instead of accepting the suggestion', async () => {
+  const restoreAgents = setupPrimaryAgents();
+  const composer = await mountComposer('');
+  try {
+    await seedSuggestionSession('Run the unit tests');
+    await pressKey(composer.view.contentDOM, 'Tab', { shiftKey: true });
+    expect(useConfigStore.getState().currentAgentName).toBe('plan');
+    expect(composer.view.state.doc.toString()).toBe('');
+
+    await act(async () => {
+      typeKeys(composer.view, ' ');
+    });
+    expect(composer.container.querySelector('[data-composer-suggestion-ghost="true"]') === null).toBe(true);
+    await pressKey(composer.view.contentDOM, 'Tab');
+    expect(useConfigStore.getState().currentAgentName).toBe('build');
+    expect(composer.view.state.doc.toString()).toBe(' ');
+
+    await act(async () => {
+      typeKeys(composer.view, 'hi');
+    });
+    await pressKey(composer.view.contentDOM, 'Tab');
+    expect(useConfigStore.getState().currentAgentName).toBe('plan');
+    expect(composer.view.state.doc.toString()).toBe(' hi');
+  } finally {
+    await unmountComposer(composer);
+    restoreAgents();
+  }
+});
+
+test('Escape dismisses the inline suggestion and clicking the Tab badge applies it', async () => {
+  const composer = await mountComposer('');
+  try {
+    await seedSuggestionSession('Commit the changes');
+    expect(composer.container.querySelector('[data-composer-suggestion-ghost="true"]') !== null).toBe(true);
+
+    // An Escape already claimed by a capture-phase shortcut/modal handler must not dismiss the suggestion.
+    await act(async () => {
+      const prevented = keyEvent('Escape');
+      prevented.preventDefault();
+      composer.view.contentDOM.dispatchEvent(prevented);
+    });
+    await flushFrames();
+    expect(composer.container.querySelector('[data-composer-suggestion-ghost="true"]') !== null).toBe(true);
+
+    await pressKey(composer.view.contentDOM, 'Escape');
+    await flushFrames();
+    expect(composer.container.querySelector('[data-composer-suggestion-ghost="true"]') === null).toBe(true);
+    expect(composer.view.state.doc.toString()).toBe('');
+
+    await seedSuggestionSession('Review the diff', 'msg_b');
+    const button = composer.container.querySelector<HTMLButtonElement>('[data-composer-suggestion-ghost="true"] button');
+    if (!button) throw new Error('Expected Tab button on ghost suggestion');
+    await act(async () => {
+      button.click();
+    });
+    await flushFrames();
+    expect(composer.view.state.doc.toString()).toBe('Review the diff');
+    expect(composer.container.querySelector('[data-composer-suggestion-ghost="true"]') === null).toBe(true);
+  } finally {
+    await unmountComposer(composer);
   }
 });

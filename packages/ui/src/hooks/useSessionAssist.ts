@@ -1,9 +1,45 @@
 import React from 'react';
-import { useSession, useSessionStatus } from '@/sync/sync-context';
-import { getCurrentSessionAssist, type SessionAssistPayload } from '@/lib/sessionAssistMetadata';
+import type { Session } from '@/lib/opencode/model';
+import { useSession, useSessionSelector, useSessionStatus } from '@/sync/sync-context';
+import {
+  getCurrentSessionAssist,
+  withoutSessionSuggestion,
+  type SessionAssistPayload,
+} from '@/lib/sessionAssistMetadata';
+import { patchSessionMetadata } from '@/sync/session-actions';
 import { useUIStore } from '@/stores/useUIStore';
 
 const RECAP_VISIBILITY_DELAY_MS = 60 * 1000;
+
+export async function dismissSessionSuggestion(sessionId: string, directory?: string | null): Promise<void> {
+  await patchSessionMetadata(sessionId, directory, withoutSessionSuggestion);
+}
+
+export interface SessionAssistSuggestionState {
+  suggestion: string | null;
+  forMessageID: string | null;
+}
+
+const EMPTY_SUGGESTION_STATE: SessionAssistSuggestionState = { suggestion: null, forMessageID: null };
+
+const selectAssistSuggestion = (session: Session | undefined): SessionAssistSuggestionState => {
+  const assist = getCurrentSessionAssist(session);
+  if (!assist?.suggestion) return EMPTY_SUGGESTION_STATE;
+  return { suggestion: assist.suggestion, forMessageID: assist.forMessageID };
+};
+
+const sameAssistSuggestion = (left: SessionAssistSuggestionState, right: SessionAssistSuggestionState) =>
+  left.suggestion === right.suggestion && left.forMessageID === right.forMessageID;
+
+export function useSessionAssistSuggestion(sessionId: string, directory?: string): SessionAssistSuggestionState {
+  const status = useSessionStatus(sessionId, directory);
+  const sessionSuggestionEnabled = useUIStore((state) => state.sessionSuggestionEnabled);
+  const selected = useSessionSelector(sessionId, directory, selectAssistSuggestion, sameAssistSuggestion);
+
+  const isIdle = !status || status.type === 'idle';
+  if (!sessionSuggestionEnabled || !isIdle) return EMPTY_SUGGESTION_STATE;
+  return selected;
+}
 
 export interface SessionAssistState {
   assist: SessionAssistPayload | null;

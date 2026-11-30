@@ -1,4 +1,5 @@
 import type { Session } from '@/lib/opencode/model';
+import type { SessionMetadataRecord } from '@/lib/sessionReviewMetadata';
 
 export interface SessionAssistPayload {
   recap: string;
@@ -37,4 +38,12 @@ export function getCurrentSessionAssist(session: Session | null | undefined): Se
   if (session.revert?.messageID) return null;
   const idleAt = session.time?.idle ?? 0;
   return assist.generatedAt >= idleAt ? assist : null;
+}
+
+export function withoutSessionSuggestion(metadata: SessionMetadataRecord): SessionMetadataRecord {
+  const namespace = isRecord(metadata.openchamber) ? metadata.openchamber : {};
+  const assist = isRecord(namespace.assist) ? namespace.assist : {};
+  const nextAssist = { ...assist };
+  delete nextAssist.suggestion;
+  return { ...metadata, openchamber: { ...namespace, assist: nextAssist } };
 }

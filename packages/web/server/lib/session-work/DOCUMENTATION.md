@@ -214,8 +214,8 @@ subscriber once and does not retry a subscriber that failed.
   running and does not count. When OpenCode cannot tell, the signs decide alone.
 - Looks done = `report`, and not `agent_continues`, `waits_reader` or
   `offers_agent`, each at 0.5; a sign Jev did not answer means no hint. The
-  next-step suggestion is worth waking the Small Model when `agent_continues`
-  and not `waits_reader`; an unanswered sign leaves it allowed.
+  next-step suggestion is worth waking the Small Model when not `waits_reader`
+  or when `offers_agent` is true; an unanswered sign leaves it allowed.
 - Jev reads the request's first 1500 characters, the answer's first and last
   500 (what changed sits early, the outcome late), and three earlier turns cut
   as routing cuts them.

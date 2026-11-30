@@ -8,12 +8,10 @@ import type { useComposerReferenceActions } from './useComposerReferenceActions'
 import type { useComposerQueueState } from './useComposerQueueState';
 import type { useComposerQueueActions } from './useComposerQueueActions';
 import type { useComposerPreferences } from './useComposerPreferences';
-import type { useComposerMobileShell } from './useComposerMobileShell';
 import type { useComposerInlineContext } from './useComposerInlineContext';
-import type { useComposerEditorState } from './useComposerEditorState';
 import type { useComposerEditorActions } from './useComposerEditorActions';
-import type { useComposerDraftText } from './useComposerDraftText';
 import type { useComposerDraftTarget } from './useComposerDraftTarget';
+import type { useComposerSuggestion } from './useComposerSuggestion';
 import type { ChatInputProps } from './chatInputProps';
 import React from 'react';
 import { QueuedMessagesStrip } from '../../QueuedMessagesStrip';
@@ -43,71 +41,55 @@ type Dependencies = {
     props: Pick<ChatInputProps, 'active'>;
     showAgentStatus: boolean;
     isLocalPrompt: boolean;
-    draftText: Pick<ReturnType<typeof useComposerDraftText>, 'setMessage'>;
-    editorState: Pick<ReturnType<typeof useComposerEditorState>, 'composerRef'>;
     i18n: Pick<ReturnType<typeof useI18n>, 't'>;
     preferences: Pick<ReturnType<typeof useComposerPreferences>, 'isMobile'>;
-    mobileShell: Pick<ReturnType<typeof useComposerMobileShell>, 'mobileComposerExpanded' | 'mobileShell'>;
     inlineContext: Pick<ReturnType<typeof useComposerInlineContext>, 'hasDrafts' | 'inlineDraftTarget'>;
     referenceActions: Pick<ReturnType<typeof useComposerReferenceActions>, 'openAttachmentByName'>;
     sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'hasContent' | 'pendingFirstSend' | 'isPageWaiting'>;
-    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'newSessionDraftOpen' | 'isBtwActive' | 'isBtwPanelVisible' | 'hasPendingForm' | 'currentSessionId' | 'currentSessionDirectoryForSync' | 'currentDirectory' | 'setReviewDialogOpen' | 'sessionFolder' | 'trustPausedDirectory' | 'btwComposerSessionId' | 'inputMode'>;
-    queueState: Pick<ReturnType<typeof useComposerQueueState>, 'queuedMessages' | 'parentMessageQueueTarget' | 'followUpBehavior'>;
+    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'newSessionDraftOpen' | 'isBtwActive' | 'currentSessionId' | 'currentSessionDirectoryForSync' | 'currentDirectory' | 'setReviewDialogOpen' | 'sessionFolder' | 'trustPausedDirectory' | 'btwComposerSessionId' | 'inputMode'>;
+    queueState: Pick<ReturnType<typeof useComposerQueueState>, 'parentMessageQueueTarget' | 'followUpBehavior'>;
     draftTarget: Pick<ReturnType<typeof useComposerDraftTarget>, 'showDraftTargetSelectors' | 'messageWaitsForSpace' | 'unavailableDraftMachine'>;
     selection: Pick<ReturnType<typeof useComposerSelection>, 'currentAgentName' | 'effectiveBtwSelection' | 'agentStatus' | 'currentProviderId' | 'currentModelId'>;
     queueActions: Pick<ReturnType<typeof useComposerQueueActions>, 'handleQueuedMessageEdit' | 'handleQueuedMessageSend'>;
     sessionLifecycle: Pick<ReturnType<typeof useComposerSessionLifecycle>, 'sessionPhase' | 'currentSessionPhase' | 'autoReviewRunning' | 'handleOpenMobilePanel'>;
     editorActions: Pick<ReturnType<typeof useComposerEditorActions>, 'handleCycleThinking' | 'handleOpenThinkingPanel' | 'handleCycleAgent'>;
     referencePicker: Pick<ReturnType<typeof useComposerReferencePicker>, 'handleOpenAgentPanel'>;
+    suggestion: Pick<ReturnType<typeof useComposerSuggestion>, 'activeSuggestion' | 'applyAssistSuggestion' | 'dismissAssistSuggestion'>;
 };
 
 export function useComposerRows({
-    props, showAgentStatus, isLocalPrompt, draftText, editorState, i18n, preferences, mobileShell: mobile, inlineContext, referenceActions,
+    props, showAgentStatus, isLocalPrompt, i18n, preferences, inlineContext, referenceActions,
     sendAvailability, sessionScope, queueState, draftTarget, selection, queueActions, sessionLifecycle,
-    editorActions, referencePicker,
+    editorActions, referencePicker, suggestion,
 }: Dependencies) {
-    const { setMessage } = draftText;
-    const { composerRef } = editorState;
     const { t } = i18n;
     const { isMobile } = preferences;
-    const { mobileComposerExpanded, mobileShell } = mobile;
     const { hasDrafts, inlineDraftTarget } = inlineContext;
     const { openAttachmentByName } = referenceActions;
     const { hasContent, pendingFirstSend, isPageWaiting } = sendAvailability;
     const {
-        newSessionDraftOpen, isBtwActive, isBtwPanelVisible, hasPendingForm, currentSessionId,
+        newSessionDraftOpen, isBtwActive, currentSessionId,
         currentSessionDirectoryForSync, currentDirectory, setReviewDialogOpen, sessionFolder,
         trustPausedDirectory, btwComposerSessionId, inputMode,
     } = sessionScope;
-    const { queuedMessages, parentMessageQueueTarget, followUpBehavior } = queueState;
+    const { parentMessageQueueTarget, followUpBehavior } = queueState;
     const { showDraftTargetSelectors, messageWaitsForSpace, unavailableDraftMachine } = draftTarget;
     const { currentAgentName, effectiveBtwSelection, agentStatus, currentProviderId, currentModelId } = selection;
     const { handleQueuedMessageEdit, handleQueuedMessageSend } = queueActions;
     const { sessionPhase, currentSessionPhase, autoReviewRunning, handleOpenMobilePanel } = sessionLifecycle;
     const { handleCycleThinking, handleOpenThinkingPanel, handleCycleAgent } = editorActions;
     const { handleOpenAgentPanel } = referencePicker;
-
-    const applyAssistSuggestion = React.useCallback((text: string) => {
-        setMessage(text);
-        if (isMobile && !mobileComposerExpanded) {
-            mobileShell.expand();
-        } else {
-            requestAnimationFrame(() => composerRef.current?.focus());
-        }
-    }, [isMobile, mobileComposerExpanded, mobileShell, setMessage, composerRef]);
+    const { activeSuggestion, applyAssistSuggestion, dismissAssistSuggestion } = suggestion;
 
     const contextRows = hasDrafts ? (
         <ComposerContextRows draftTarget={inlineDraftTarget} isMobile={isMobile} onOpenAttachment={openAttachmentByName} surfaceActive={props.active ?? true} />
     ) : null;
 
-    const suggestionHidden = hasContent || newSessionDraftOpen || isBtwActive || isBtwPanelVisible || queuedMessages.length > 0 || hasPendingForm;
-
-    const suggestionRow = !isBtwActive ? (
+    const suggestionRow = isMobile && activeSuggestion ? (
         <SessionSuggestionChip
-            sessionId={currentSessionId}
-            directory={currentSessionDirectoryForSync ?? currentDirectory}
-            hidden={suggestionHidden}
+            suggestion={activeSuggestion}
             onApply={applyAssistSuggestion}
+            onDismiss={dismissAssistSuggestion}
         />
     ) : null;
 

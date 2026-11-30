@@ -132,8 +132,10 @@ model context is small. Page/count bounds are not a network-byte quota.
 1. The server's existing global event fan-out calls `processPayload`. At an
    idle event the runtime first asks the injected `evaluateTurn` (the
    session-work runtime, `../session-work/DOCUMENTATION.md`): one Jev call says
-   which enabled fields are worth the Small Model. It then arms the 60-second
-   quiet window for those fields only, and arms nothing when Jev ruled both out.
+   which enabled fields are worth the Small Model. It then schedules enabled
+   fields independently: suggestions run immediately (`suggestionQuietMs = 0`)
+   while recaps still wait for the 60-second quiet window (`quietMs = 60_000`),
+   and nothing is scheduled when Jev ruled both out.
    An unknown answer (no Jev, a failure) keeps every enabled field, so without
    Jev nothing changes. A newer event drops a pending answer. A session that
    `../session-lineage.js` knows to be a subsession arms nothing at all: no
@@ -160,17 +162,22 @@ model context is small. Page/count bounds are not a network-byte quota.
    a local inference server by hostname alone, and the log line is the only
    thing that tells an operator why an enabled toggle produced nothing (#6173).
 5. Recap describes the substantive work and its current result, including the
-   work behind a closing commit or acknowledgment. Suggestion is independent:
-   only unfinished requested agent work should produce a sendable user message.
-   Completed work, optional offers, or a decision/action belonging to the user
-   should return an empty suggestion. This is model judgment, not authorization
-   enforcement or a guarantee that every generated field is factually correct.
+   work behind a closing commit or acknowledgment. Suggestion generates a
+   concise, single-line next message for unfinished requested work, an offer or
+   plan from the last reply, or an obvious follow-up such as running tests or
+   committing changes; genuine user choices or wrapped-up turns return an empty
+   suggestion. This is model judgment, not authorization enforcement or a
+   guarantee that every generated field is factually correct.
 6. Re-read the latest message and fresh session before writing. A moved tail,
    canceled run, changed endpoint/directory, archive, revert, or failed fresh
    read discards the result. Never merge from the old pre-generation metadata.
-7. Re-check settings, clamp the enabled fields, and merge into fresh metadata.
-   The OpenCode update endpoint has no compare-and-set operation; another
-   writer after the final read is not guarded atomically.
+7. Re-check settings, clamp the enabled fields, and merge into fresh metadata
+   through `mergeAssistMetadataPatch`: when `forMessageID` matches the stored
+   assist, only the newly generated fields are updated so a later recap write
+   preserves an earlier suggestion (or its dismissal); when `forMessageID`
+   changes, stale fields from the earlier turn are cleared. The OpenCode update
+   endpoint has no compare-and-set operation; another writer after the final
+   read is not guarded atomically.
 
 `onPendingChange` reports when a session starts waiting for its assist (the
 turn end, unless the recap and the suggestion are both off) and when the wait
@@ -287,7 +294,9 @@ payloads written by an earlier process; the `time.idle` rule retires those.
 - `packages/ui/src/lib/sessionAssistMetadata.ts` parses the payload and owns freshness.
 - `packages/ui/src/hooks/useSessionAssist.ts` adds live-status and settings gating.
 - `SessionRecapSpacer` shows the reminder in the reserved gap under the reply.
-- `SessionSuggestionChip` fills the composer; it never sends automatically.
+- `ComposerSuggestionGhost` shows the suggestion inline inside the empty desktop
+  composer (accepted with plain `Tab`, dismissed with `Escape`), while mobile
+  uses `SessionSuggestionChip`; neither sends automatically.
 - Sidebar rows (`SessionNodeItem`, Projects view) show the current recap in
   the whole-row tooltip under the same freshness rule, hidden while a turn runs
   and when `sessionRecapEnabled` is off. The sidebar no longer marks open

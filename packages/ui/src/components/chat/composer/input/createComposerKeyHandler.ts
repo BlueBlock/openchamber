@@ -13,10 +13,12 @@ import type { useComposerEditorActions } from './useComposerEditorActions';
 import type { useComposerDraftText } from './useComposerDraftText';
 import type { useComposerDraftHistory } from './useComposerDraftHistory';
 import type { useComposerAutocompleteState } from './useComposerAutocompleteState';
+import type { useComposerSuggestion } from './useComposerSuggestion';
 import { useUIStore } from '@/stores/useUIStore';
 import { shouldSubmitEnter } from '../../composer/keyboardPolicy';
 import { getDropdownNavigationKey } from '@/components/ui/dropdown-navigation';
 import type { InlinePickerHandle } from '@/components/inline-picker/useInlinePicker';
+import { hasOpenDropdown } from '@/hooks/keyboard-shortcut-dom';
 import { isIMECompositionEvent } from '@/lib/ime';
 import { eventMatchesShortcut, getEffectiveShortcutCombo, normalizeCombo } from '@/lib/shortcuts';
 import { getMarkdownAutoPairEdit, getOrderedListContinuationEdit } from '../../composer/text';
@@ -37,12 +39,13 @@ type Dependencies = {
     draftHistory: Pick<ReturnType<typeof useComposerDraftHistory>, 'messageHistory' | 'applyHistoryValue'>;
     sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'pendingFirstSend' | 'isPageWaiting' | 'getCurrentInputSnapshot'>;
     submission: Pick<ReturnType<typeof useComposerSubmission>, 'handleSubmit'>;
+    suggestion: Pick<ReturnType<typeof useComposerSuggestion>, 'activeSuggestion' | 'applyAssistSuggestion' | 'dismissAssistSuggestion'>;
 };
 
 export function createComposerKeyHandler({
     largePasteState, editorState, draftText, autocompleteState, preferences, expansion, mobileActions,
     sessionScope, sessionLifecycle, editorActions, queueState, queueActions, draftHistory,
-    sendAvailability, submission,
+    sendAvailability, submission, suggestion,
 }: Dependencies) {
     const { largeTextPasteGesture } = largePasteState;
     const { composerRef } = editorState;
@@ -64,6 +67,7 @@ export function createComposerKeyHandler({
     const { messageHistory, applyHistoryValue } = draftHistory;
     const { pendingFirstSend, isPageWaiting, getCurrentInputSnapshot } = sendAvailability;
     const { handleSubmit } = submission;
+    const { activeSuggestion, applyAssistSuggestion, dismissAssistSuggestion } = suggestion;
 
     const handleKeyDown = (e: KeyboardEvent) => {
         if (isIMECompositionEvent(e)) {
@@ -141,6 +145,22 @@ export function createComposerKeyHandler({
             e.preventDefault();
             setExpandedInput(false);
             return;
+        }
+
+        if (!isBtwActive && inputMode === 'normal' && openAutocomplete === null && activeSuggestion && message.length === 0) {
+            const hasModifiers = e.shiftKey || e.ctrlKey || e.metaKey || e.altKey;
+            if (!hasModifiers && e.key === 'Tab') {
+                e.preventDefault();
+                e.stopPropagation();
+                applyAssistSuggestion(activeSuggestion);
+                return;
+            }
+            if (!hasModifiers && e.key === 'Escape' && !e.defaultPrevented && !hasOpenDropdown()) {
+                e.preventDefault();
+                e.stopPropagation();
+                dismissAssistSuggestion();
+                return;
+            }
         }
 
         const cycleAgentBackwardShortcut = cycleAgentShortcut && !cycleAgentShortcut.includes('shift')

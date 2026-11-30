@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSessionAssistRuntime } from './runtime.js';
+import { createSessionAssistRuntime, mergeAssistMetadataPatch } from './runtime.js';
+import { mergeMetadataPatch } from '../openchamber-sessions/session-metadata-store.js';
 import { createSessionLineage } from '../session-lineage.js';
 
 /**
@@ -35,6 +36,7 @@ const makeRuntime = (overrides = {}) => {
     getSmallModelService,
     getTargets: () => ({ recap: true, suggestion: true }),
     quietMs: QUIET_MS,
+    suggestionQuietMs: overrides.quietMs ?? QUIET_MS,
     ...overrides,
     onPendingChange: (change) => {
       overrides.onPendingChange?.(change);
@@ -552,5 +554,177 @@ describe('session assist runtime', () => {
     // The cause stays one line.
     expect(logged).not.toContain('\n');
     vi.unstubAllGlobals();
+  });
+
+  describe('split suggestion and recap timing', () => {
+    const records = [
+      { id: 'msg_idle', type: 'idle', outcome: 'succeeded' },
+      { id: 'msg_a', type: 'assistant', content: [{ type: 'text', text: 'Implemented the fix.' }], finish: 'stop', time: { completed: 2 }, model: { providerID: 'p', id: 'm' } },
+      { id: 'msg_u', type: 'user', text: 'Fix it' },
+    ];
+    const stubSession = () => vi.stubGlobal('fetch', vi.fn(async (input) => {
+      const url = new URL(String(input));
+      let body;
+      if (url.pathname === '/api/session/ses_1') body = { data: { id: 'ses_1', location: { directory: '/repo' } } };
+      else if (url.pathname === '/api/session/ses_1/message') body = { data: records.slice(0, Number(url.searchParams.get('limit'))), cursor: {} };
+      else throw new Error(`unexpected ${url.pathname}`);
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('generates suggestion immediately at turn end and waits for quietMs before generating recap', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      stubSession();
+      let stored = {};
+      const persistSessionAssist = vi.fn(async (_id, _dir, patch) => {
+        const update = mergeAssistMetadataPatch(stored, patch);
+        if (update) stored = mergeMetadataPatch(stored, update);
+      });
+      const generateSmallModelText = vi.fn(async ({ system }) => {
+        if (system.includes('"suggestion"') && !system.includes('"recap"')) {
+          return { text: '{"suggestion":"Run the tests\\nnow"}' };
+        }
+        if (system.includes('"recap"') && !system.includes('"suggestion"')) {
+          return { text: '{"recap":"Fixed the bug."}' };
+        }
+        throw new Error(`unexpected combined prompt: ${system}`);
+      });
+
+      const { runtime, finished } = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText,
+        }),
+      });
+
+      runtime.processPayload(idle());
+      // Flush microtasks for immediate suggestion generation without advancing 60s.
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(generateSmallModelText).toHaveBeenCalledTimes(1);
+      expect(persistSessionAssist).toHaveBeenCalledTimes(1);
+      expect(persistSessionAssist.mock.calls[0][2]).toMatchObject({ suggestion: 'Run the tests now', forMessageID: 'msg_a' });
+      expect(persistSessionAssist.mock.calls[0][2].recap).toBeUndefined();
+      expect(stored.openchamber.assist).toMatchObject({ recap: '', suggestion: 'Run the tests now', forMessageID: 'msg_a' });
+
+      // Advance the 60s quiet window for recap.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await finished();
+
+      expect(generateSmallModelText).toHaveBeenCalledTimes(2);
+      expect(persistSessionAssist).toHaveBeenCalledTimes(2);
+      expect(persistSessionAssist.mock.calls[1][2]).toMatchObject({ recap: 'Fixed the bug.', forMessageID: 'msg_a' });
+      expect(persistSessionAssist.mock.calls[1][2].suggestion).toBeUndefined();
+      // Merged metadata preserves the earlier suggestion alongside the new recap.
+      expect(stored.openchamber.assist).toMatchObject({
+        recap: 'Fixed the bug.',
+        suggestion: 'Run the tests now',
+        forMessageID: 'msg_a',
+      });
+    });
+
+    it('cancels pending recap and retires persisted suggestion when a new turn starts early', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      stubSession();
+      const persistSessionAssist = vi.fn(async () => undefined);
+      const generateSmallModelText = vi.fn(async () => ({ text: '{"suggestion":"Run the tests"}' }));
+
+      const { runtime, finished } = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText,
+        }),
+      });
+
+      runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(persistSessionAssist).toHaveBeenCalledTimes(1);
+
+      runtime.processPayload({ type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } });
+      await finished();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(generateSmallModelText).toHaveBeenCalledTimes(1);
+      expect(persistSessionAssist).toHaveBeenCalledTimes(2);
+      expect(persistSessionAssist.mock.calls[1][2]).toBeNull();
+    });
+
+    it('retires an assist write if the session turns busy while persistSessionAssist is in flight', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      stubSession();
+      let resolvePersist;
+      const persistSessionAssist = vi.fn((_id, _dir, patch) => {
+        if (patch !== null) {
+          return new Promise((resolve) => { resolvePersist = resolve; });
+        }
+        return Promise.resolve();
+      });
+
+      const { runtime, finished } = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText: async () => ({ text: '{"suggestion":"Run the tests"}' }),
+        }),
+      });
+
+      runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(persistSessionAssist).toHaveBeenCalledTimes(1);
+      expect(persistSessionAssist.mock.calls[0][2]).toMatchObject({ suggestion: 'Run the tests' });
+
+      // New turn starts while the first write is still in flight.
+      runtime.processPayload({ type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } });
+      resolvePersist();
+      await finished();
+
+      expect(persistSessionAssist).toHaveBeenCalledTimes(2);
+      expect(persistSessionAssist.mock.calls[1][2]).toBeNull();
+    });
+  });
+
+  describe('mergeAssistMetadataPatch', () => {
+    it('preserves existing suggestion (or its dismissal) when recap arrives for the same turn', () => {
+      const withSuggestion = {
+        openchamber: { assist: { recap: '', suggestion: 'Run tests', forMessageID: 'msg_2', generatedAt: 100 } },
+      };
+      expect(mergeAssistMetadataPatch(withSuggestion, { recap: 'Fixed bug.', forMessageID: 'msg_2', generatedAt: 200 })).toEqual({
+        openchamber: { assist: { recap: 'Fixed bug.', forMessageID: 'msg_2', generatedAt: 200 } },
+      });
+
+      const dismissed = {
+        openchamber: { assist: { recap: '', forMessageID: 'msg_2', generatedAt: 100 } },
+      };
+      const patch = mergeAssistMetadataPatch(dismissed, { recap: 'Fixed bug.', forMessageID: 'msg_2', generatedAt: 200 });
+      expect(patch.openchamber.assist.suggestion).toBeUndefined();
+    });
+
+    it('clears stale fields from an earlier turn when a new turn writes only one field', () => {
+      const priorTurn = {
+        openchamber: { assist: { recap: 'Old recap', suggestion: 'Old suggestion', forMessageID: 'msg_1', generatedAt: 100 } },
+      };
+      expect(mergeAssistMetadataPatch(priorTurn, { suggestion: 'New suggestion', forMessageID: 'msg_2', generatedAt: 300 })).toEqual({
+        openchamber: { assist: { recap: '', suggestion: 'New suggestion', forMessageID: 'msg_2', generatedAt: 300 } },
+      });
+    });
+
+    it('clears existing assist on null and skips writing when already absent', () => {
+      expect(mergeAssistMetadataPatch({}, null)).toBeNull();
+      expect(mergeAssistMetadataPatch({ openchamber: { assist: { recap: 'R', forMessageID: 'msg_1', generatedAt: 1 } } }, null)).toEqual({
+        openchamber: { assist: null },
+      });
+    });
   });
 });
