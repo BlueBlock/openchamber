@@ -2,8 +2,16 @@ import React from 'react';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
   SETTINGS_HELPER_CLASS,
   SETTINGS_OPTION_STACK_CLASS,
+  SETTINGS_SELECT_ROW_TRIGGER_CLASS,
   SettingsCheckboxRow,
   SettingsChipGroup,
   SettingsFieldRow,
@@ -15,23 +23,104 @@ import {
   runDbMaintenanceCompact,
   type DbMaintenanceStatus,
 } from '@/lib/dbMaintenance';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type I18nKey } from '@/lib/i18n';
 import { getCurrentIntlLocale } from '@/lib/i18n/intl';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
+import { useUIStore } from '@/stores/useUIStore';
 
 type DbMaintenanceSettingsValues = DbMaintenanceStatus['settings'];
 
+type MaintenancePresetId =
+  | 'keep-everything'
+  | 'tidy-quick-chats'
+  | 'space-saver'
+  | 'manual'
+  | 'custom';
+
+type NamedMaintenancePresetId = Exclude<MaintenancePresetId, 'custom'>;
+
+interface MaintenancePresetDefinition {
+  labelKey: I18nKey;
+  summaryKey: I18nKey;
+  values: Omit<DbMaintenanceSettingsValues, 'lastMaintenanceAt'>;
+}
+
+const PRESET_DEFINITIONS: Record<NamedMaintenancePresetId, MaintenancePresetDefinition> = {
+  'keep-everything': {
+    labelKey: 'settings.openchamber.dbMaintenance.preset.keepEverything',
+    summaryKey: 'settings.openchamber.dbMaintenance.preset.keepEverythingSummary',
+    values: {
+      auto: true,
+      purgeCompletedV1: true,
+      sessionRetentionDays: 0,
+      pruneAbandonedDays: 0,
+    },
+  },
+  'tidy-quick-chats': {
+    labelKey: 'settings.openchamber.dbMaintenance.preset.tidyQuickChats',
+    summaryKey: 'settings.openchamber.dbMaintenance.preset.tidyQuickChatsSummary',
+    values: {
+      auto: true,
+      purgeCompletedV1: true,
+      sessionRetentionDays: 0,
+      pruneAbandonedDays: 7,
+    },
+  },
+  'space-saver': {
+    labelKey: 'settings.openchamber.dbMaintenance.preset.spaceSaver',
+    summaryKey: 'settings.openchamber.dbMaintenance.preset.spaceSaverSummary',
+    values: {
+      auto: true,
+      purgeCompletedV1: true,
+      sessionRetentionDays: 60,
+      pruneAbandonedDays: 7,
+    },
+  },
+  manual: {
+    labelKey: 'settings.openchamber.dbMaintenance.preset.manual',
+    summaryKey: 'settings.openchamber.dbMaintenance.preset.manualSummary',
+    values: {
+      auto: false,
+      purgeCompletedV1: true,
+      sessionRetentionDays: 0,
+      pruneAbandonedDays: 0,
+    },
+  },
+};
+
+const NAMED_PRESET_ORDER: readonly NamedMaintenancePresetId[] = [
+  'keep-everything',
+  'tidy-quick-chats',
+  'space-saver',
+  'manual',
+];
+
 const DEFAULT_SETTINGS: DbMaintenanceSettingsValues = {
-  auto: true,
-  sessionRetentionDays: 0,
-  pruneAbandonedDays: 0,
-  purgeCompletedV1: true,
+  ...PRESET_DEFINITIONS['keep-everything'].values,
   lastMaintenanceAt: null,
 };
 
 const RETENTION_DAY_OPTIONS = ['0', '30', '60', '90'] as const;
 const ABANDONED_DAY_OPTIONS = ['0', '7', '14', '30'] as const;
+
+const resolvePreset = (settings: DbMaintenanceSettingsValues): MaintenancePresetId => {
+  for (const presetId of NAMED_PRESET_ORDER) {
+    const candidate = PRESET_DEFINITIONS[presetId].values;
+    if (
+      settings.auto === candidate.auto
+      && settings.purgeCompletedV1 === candidate.purgeCompletedV1
+      && settings.sessionRetentionDays === candidate.sessionRetentionDays
+      && settings.pruneAbandonedDays === candidate.pruneAbandonedDays
+    ) {
+      return presetId;
+    }
+  }
+  return 'custom';
+};
+
+const isNamedPreset = (value: string): value is NamedMaintenancePresetId =>
+  NAMED_PRESET_ORDER.includes(value as NamedMaintenancePresetId);
 
 const formatMegabytes = (bytes: number): string => {
   const megabytes = bytes / 1_000_000;
@@ -73,10 +162,16 @@ type PatchPayload = Partial<{
 
 export const DatabaseMaintenanceSettings: React.FC = () => {
   const { t } = useI18n();
+  const autoDeleteEnabled = useUIStore((state) => state.autoDeleteEnabled);
+  const autoDeleteAfterDays = useUIStore((state) => state.autoDeleteAfterDays);
+  const sessionRetentionOnlyArchived = useUIStore((state) => state.sessionRetentionOnlyArchived);
+  const sessionRetentionAction = useUIStore((state) => state.sessionRetentionAction);
+
   const [status, setStatus] = React.useState<DbMaintenanceStatus | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState(false);
   const [isCompacting, setIsCompacting] = React.useState(false);
+  const [customizeOpen, setCustomizeOpen] = React.useState(false);
 
   const loadStatus = React.useCallback((signal?: AbortSignal) => {
     return readDbMaintenanceStatus(signal)
@@ -105,6 +200,8 @@ export const DatabaseMaintenanceSettings: React.FC = () => {
   }, [loadStatus]);
 
   const currentSettings = status?.settings ?? DEFAULT_SETTINGS;
+  const activePreset = resolvePreset(currentSettings);
+  const showCustomRules = customizeOpen || activePreset === 'custom';
 
   const persistPatch = React.useCallback(
     async (
@@ -129,6 +226,24 @@ export const DatabaseMaintenanceSettings: React.FC = () => {
       }
     },
     [status, t],
+  );
+
+  const handlePresetChange = React.useCallback(
+    (value: string) => {
+      if (value === 'custom') {
+        setCustomizeOpen(true);
+        return;
+      }
+      if (!isNamedPreset(value)) return;
+      const values = PRESET_DEFINITIONS[value].values;
+      void persistPatch(values, {
+        dbMaintenanceAuto: values.auto,
+        dbPurgeCompletedV1: values.purgeCompletedV1,
+        dbSessionRetentionDays: values.sessionRetentionDays,
+        dbPruneAbandonedDays: values.pruneAbandonedDays,
+      });
+    },
+    [persistPatch],
   );
 
   const handleCompactNow = React.useCallback(async () => {
@@ -174,6 +289,22 @@ export const DatabaseMaintenanceSettings: React.FC = () => {
     [isCompacting, isLoading, t],
   );
 
+  const selectedLabel =
+    activePreset === 'custom'
+      ? t('settings.openchamber.dbMaintenance.preset.custom')
+      : t(PRESET_DEFINITIONS[activePreset].labelKey);
+
+  const selectedSummary =
+    activePreset === 'custom'
+      ? t('settings.openchamber.dbMaintenance.preset.customSummary')
+      : t(PRESET_DEFINITIONS[activePreset].summaryKey);
+
+  const hasRetentionOverlap =
+    autoDeleteEnabled
+    && !sessionRetentionOnlyArchived
+    && sessionRetentionAction === 'delete'
+    && currentSettings.sessionRetentionDays > 0;
+
   const busy = (status?.activeSessionCount ?? 0) > 0;
   const unsupportedTarget = status ? !status.managed && status.messageSearch.state === 'unsupported' : true;
   const compactDisabled = isLoading || isCompacting || Boolean(status?.running) || busy || unsupportedTarget;
@@ -208,66 +339,127 @@ export const DatabaseMaintenanceSettings: React.FC = () => {
       settingsItem="sessions.db-maintenance"
       title={t('settings.openchamber.dbMaintenance.title')}
       description={t('settings.openchamber.dbMaintenance.description')}
-      contentClassName="space-y-2"
+      contentClassName="space-y-3"
     >
-      <div className={SETTINGS_OPTION_STACK_CLASS}>
-        <SettingsCheckboxRow
-          settingsItem="sessions.db-maintenance-auto"
-          checked={currentSettings.auto}
-          disabled={isLoading || isCompacting}
-          onChange={(checked) => {
-            void persistPatch({ auto: checked }, { dbMaintenanceAuto: checked });
-          }}
-          label={t('settings.openchamber.dbMaintenance.auto')}
-          ariaLabel={t('settings.openchamber.dbMaintenance.auto')}
-          info={t('settings.openchamber.dbMaintenance.autoInfo')}
-        />
-        <SettingsCheckboxRow
-          settingsItem="sessions.db-purge-v1"
-          checked={currentSettings.purgeCompletedV1}
-          disabled={isLoading || isCompacting}
-          onChange={(checked) => {
-            void persistPatch({ purgeCompletedV1: checked }, { dbPurgeCompletedV1: checked });
-          }}
-          label={t('settings.openchamber.dbMaintenance.purgeV1')}
-          ariaLabel={t('settings.openchamber.dbMaintenance.purgeV1')}
-          info={t('settings.openchamber.dbMaintenance.purgeV1Info')}
-        />
+      <div className="space-y-1.5">
+        <SettingsFieldRow
+          settingsItem="sessions.db-maintenance-preset"
+          label={t('settings.openchamber.dbMaintenance.profile')}
+          info={t('settings.openchamber.dbMaintenance.profileInfo')}
+        >
+          <Select
+            value={activePreset}
+            onValueChange={handlePresetChange}
+            disabled={isLoading || isCompacting}
+          >
+            <SelectTrigger
+              className={SETTINGS_SELECT_ROW_TRIGGER_CLASS}
+              aria-label={t('settings.openchamber.dbMaintenance.profile')}
+            >
+              <SelectValue>{selectedLabel}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {NAMED_PRESET_ORDER.map((presetId) => (
+                <SelectItem key={presetId} value={presetId}>
+                  {t(PRESET_DEFINITIONS[presetId].labelKey)}
+                </SelectItem>
+              ))}
+              <SelectItem value="custom">
+                {t('settings.openchamber.dbMaintenance.preset.custom')}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingsFieldRow>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className={SETTINGS_HELPER_CLASS}>{selectedSummary}</p>
+          {activePreset !== 'custom' ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              data-settings-action="toggle-custom-rules"
+              className="h-auto px-0 !font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
+              onClick={() => setCustomizeOpen((current) => !current)}
+            >
+              {showCustomRules
+                ? t('settings.openchamber.dbMaintenance.customizeHide')
+                : t('settings.openchamber.dbMaintenance.customizeShow')}
+            </Button>
+          ) : null}
+        </div>
+
+        {hasRetentionOverlap ? (
+          <p className="typography-meta text-[var(--status-warning)]">
+            {t('settings.openchamber.dbMaintenance.overlapWarning', {
+              days: autoDeleteAfterDays,
+            })}
+          </p>
+        ) : null}
       </div>
 
-      <SettingsFieldRow
-        settingsItem="sessions.db-session-retention"
-        label={t('settings.openchamber.dbMaintenance.retention')}
-        info={t('settings.openchamber.dbMaintenance.retentionInfo')}
-      >
-        <SettingsChipGroup
-          value={String(currentSettings.sessionRetentionDays)}
-          options={retentionOptions}
-          aria-label={t('settings.openchamber.dbMaintenance.retention')}
-          onChange={(value) => {
-            const days = Number(value);
-            if (!Number.isFinite(days)) return;
-            void persistPatch({ sessionRetentionDays: days }, { dbSessionRetentionDays: days });
-          }}
-        />
-      </SettingsFieldRow>
+      {showCustomRules ? (
+        <div className="space-y-2 border-s border-edge ps-4">
+          <div className={SETTINGS_OPTION_STACK_CLASS}>
+            <SettingsCheckboxRow
+              settingsItem="sessions.db-maintenance-auto"
+              checked={currentSettings.auto}
+              disabled={isLoading || isCompacting}
+              onChange={(checked) => {
+                void persistPatch({ auto: checked }, { dbMaintenanceAuto: checked });
+              }}
+              label={t('settings.openchamber.dbMaintenance.auto')}
+              ariaLabel={t('settings.openchamber.dbMaintenance.auto')}
+              info={t('settings.openchamber.dbMaintenance.autoInfo')}
+            />
+            <SettingsCheckboxRow
+              settingsItem="sessions.db-purge-v1"
+              checked={currentSettings.purgeCompletedV1}
+              disabled={isLoading || isCompacting}
+              onChange={(checked) => {
+                void persistPatch({ purgeCompletedV1: checked }, { dbPurgeCompletedV1: checked });
+              }}
+              label={t('settings.openchamber.dbMaintenance.purgeV1')}
+              ariaLabel={t('settings.openchamber.dbMaintenance.purgeV1')}
+              info={t('settings.openchamber.dbMaintenance.purgeV1Info')}
+            />
+          </div>
 
-      <SettingsFieldRow
-        settingsItem="sessions.db-prune-abandoned"
-        label={t('settings.openchamber.dbMaintenance.abandoned')}
-        info={t('settings.openchamber.dbMaintenance.abandonedInfo')}
-      >
-        <SettingsChipGroup
-          value={String(currentSettings.pruneAbandonedDays)}
-          options={abandonedOptions}
-          aria-label={t('settings.openchamber.dbMaintenance.abandoned')}
-          onChange={(value) => {
-            const days = Number(value);
-            if (!Number.isFinite(days)) return;
-            void persistPatch({ pruneAbandonedDays: days }, { dbPruneAbandonedDays: days });
-          }}
-        />
-      </SettingsFieldRow>
+          <SettingsFieldRow
+            settingsItem="sessions.db-session-retention"
+            label={t('settings.openchamber.dbMaintenance.retention')}
+            info={t('settings.openchamber.dbMaintenance.retentionInfo')}
+          >
+            <SettingsChipGroup
+              value={String(currentSettings.sessionRetentionDays)}
+              options={retentionOptions}
+              aria-label={t('settings.openchamber.dbMaintenance.retention')}
+              onChange={(value) => {
+                const days = Number(value);
+                if (!Number.isFinite(days)) return;
+                void persistPatch({ sessionRetentionDays: days }, { dbSessionRetentionDays: days });
+              }}
+            />
+          </SettingsFieldRow>
+
+          <SettingsFieldRow
+            settingsItem="sessions.db-prune-abandoned"
+            label={t('settings.openchamber.dbMaintenance.abandoned')}
+            info={t('settings.openchamber.dbMaintenance.abandonedInfo')}
+          >
+            <SettingsChipGroup
+              value={String(currentSettings.pruneAbandonedDays)}
+              options={abandonedOptions}
+              aria-label={t('settings.openchamber.dbMaintenance.abandoned')}
+              onChange={(value) => {
+                const days = Number(value);
+                if (!Number.isFinite(days)) return;
+                void persistPatch({ pruneAbandonedDays: days }, { dbPruneAbandonedDays: days });
+              }}
+            />
+          </SettingsFieldRow>
+        </div>
+      ) : null}
 
       <SettingsInset>
         <SettingsFieldRow label={t('settings.openchamber.dbMaintenance.storageLabel')}>
