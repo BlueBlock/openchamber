@@ -693,6 +693,40 @@ describe('session assist runtime', () => {
       expect(persistSessionAssist).toHaveBeenCalledTimes(2);
       expect(persistSessionAssist.mock.calls[1][2]).toBeNull();
     });
+
+    it('discards assistant-voiced suggestion replies and unwraps speaker prefixes before saving', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      stubSession();
+      const persistSessionAssist = vi.fn(async () => undefined);
+      let reply = '{"suggestion":"Yes, I can do that! Please share the YouTube link."}';
+
+      const { runtime, finished } = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        evaluateTurn: async () => ({ recap: false, suggestion: true }),
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText: async () => ({ text: reply }),
+        }),
+      });
+
+      runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await finished();
+      expect(persistSessionAssist).not.toHaveBeenCalled();
+
+      reply = '{"suggestion":"User: \\"Continue grabbing the English transcript.\\""}';
+      runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await finished();
+      expect(persistSessionAssist).toHaveBeenCalledTimes(1);
+      expect(persistSessionAssist.mock.calls[0][2]).toMatchObject({
+        suggestion: 'Continue grabbing the English transcript.',
+        forMessageID: 'msg_a',
+      });
+    });
   });
 
   describe('mergeAssistMetadataPatch', () => {

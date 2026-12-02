@@ -6,7 +6,7 @@ import { readMergedSettingsSync } from '../settings/settings-files.js';
 import { isString } from '../shared/guards.js';
 import { sessionParentId } from '../session-lineage.js';
 import { loadAssistContext, newestContentId } from './context.js';
-import { buildAssistPrompt, buildAssistSystemPrompt } from './prompt.js';
+import { buildAssistPrompt, buildAssistSystemPrompt, sanitizeSuggestion } from './prompt.js';
 import type { AssistTargets } from './contracts.js';
 import type { createSessionLineage } from '../session-lineage.js';
 import type { TurnEndInput, TurnNotificationTargets, TurnNotificationVerdict } from '../session-work/runtime.js';
@@ -364,7 +364,7 @@ export const createSessionAssistRuntime = ({
     const structured = extractJsonObject(generated?.text);
     let recap = targets.recap && isString(structured?.recap) ? structured.recap.trim().slice(0, RECAP_CHAR_LIMIT) : '';
     let suggestion = targets.suggestion && isString(structured?.suggestion)
-      ? structured.suggestion.replace(/\s+/g, ' ').trim().slice(0, SUGGESTION_CHAR_LIMIT)
+      ? sanitizeSuggestion(structured.suggestion, SUGGESTION_CHAR_LIMIT)
       : '';
     const hasCyrillic = (text: string) => /[\u0400-\u04FF]/.test(text);
     const hasCjk = (text: string) => /[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(text);

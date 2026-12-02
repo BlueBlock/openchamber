@@ -101,12 +101,14 @@ Older messages still carry the legacy kinds `github-issue`, `github-pr`, and
 `<terminal_context>` block at the end of a user message counts as quoted source
 for language selection.
 
-Quoted material and the user's own comment are separate blocks. The user's
-authored text is also supplied separately for language selection. Quoted source,
-logs, assistant replies, and injected memory instructions do not choose the
-language. A language-neutral final acknowledgment can use recent authored text.
-The existing Cyrillic/CJK mismatch guard uses that authored sample per field;
-it is not a complete language detector, and it is skipped if no sample exists.
+Quoted material and the user's own comment are separate blocks. A compact,
+bounded user language sample is placed ahead of the conversation evidence
+(omitted when empty) so small models end on the latest assistant turn rather
+than answering a trailing user message. Quoted source, logs, assistant
+replies, and injected memory instructions do not choose the language. A
+language-neutral final acknowledgment can use recent authored text. The existing
+Cyrillic/CJK mismatch guard uses the full bounded authored sample per field; it
+is not a complete language detector, and it is skipped if no sample exists.
 
 ### Input bounds
 
@@ -163,11 +165,15 @@ model context is small. Page/count bounds are not a network-byte quota.
    thing that tells an operator why an enabled toggle produced nothing (#6173).
 5. Recap describes the substantive work and its current result, including the
    work behind a closing commit or acknowledgment. Suggestion generates a
-   concise, single-line next message for unfinished requested work, an offer or
-   plan from the last reply, or an obvious follow-up such as running tests or
-   committing changes; genuine user choices or wrapped-up turns return an empty
-   suggestion. This is model judgment, not authorization enforcement or a
-   guarantee that every generated field is factually correct.
+   concise, single-line next message in the user's voice for unfinished
+   requested work, an assistant mid-task stop where it announced an action and
+   stopped before running it, an offer or plan from the last reply, or an
+   obvious follow-up such as running tests or committing changes; genuine user
+   choices or wrapped-up turns return an empty suggestion. Before persisting,
+   `sanitizeSuggestion` strips speaker prefixes, balanced outer quotes, empty
+   sentinels, and unambiguous assistant-voice role inversions. This is model
+   judgment plus deterministic output filtering, not authorization enforcement
+   or a guarantee that every generated field is factually correct.
 6. Re-read the latest message and fresh session before writing. A moved tail,
    canceled run, changed endpoint/directory, archive, revert, or failed fresh
    read discards the result. Never merge from the old pre-generation metadata.

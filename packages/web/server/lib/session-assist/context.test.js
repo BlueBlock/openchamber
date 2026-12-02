@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { excerpt, loadAssistContext, newestContentId } from './context.js';
-import { buildAssistPrompt } from './prompt.js';
+import { buildAssistPrompt, buildAssistSystemPrompt, sanitizeSuggestion } from './prompt.js';
 
 // v2 message records are flat and a page lists them newest first.
 const user = (id, text, extra = {}) => ({ id, type: 'user', text, ...extra });
@@ -369,5 +369,75 @@ describe('session assist context', () => {
     expect(trimmed.length).toBeLessThanOrEqual(100);
     expect(trimmed).toMatch(/^START/);
     expect(trimmed).toMatch(/END$/);
+  });
+
+  it('places user language sample before conversation turns and ends on assistant turn', async () => {
+    const context = await load(async () => page([
+      user('u1', 'Create an audiobook script from https://youtu.be/X4kt7SyEYAQ'),
+      assistant('a1', 'Good — the video has automatic captions, including English (en). Grabbing the English transcript now.'),
+    ]));
+    const built = buildAssistPrompt(context.turns, { recap: false, suggestion: true }, 16_000);
+    expect(built).not.toBeNull();
+    const text = built.text;
+    const sampleIdx = text.indexOf('User language sample (match this language for output only; do not reply to it):');
+    const turnsHeaderIdx = text.indexOf('Recent conversation turns, oldest first.');
+    const evidenceEndIdx = text.indexOf('--- End of conversation evidence ---');
+    expect(sampleIdx).toBeGreaterThanOrEqual(0);
+    expect(turnsHeaderIdx).toBeGreaterThan(sampleIdx);
+    expect(evidenceEndIdx).toBeGreaterThan(turnsHeaderIdx);
+    const tailAfterEvidence = text.slice(evidenceEndIdx);
+    expect(tailAfterEvidence).not.toContain('Create an audiobook script');
+    expect(tailAfterEvidence).toContain('Never reply as the assistant.');
+  });
+
+  it('omits user language sample header when authored text is empty', async () => {
+    const link = user('u1', 'Linked repository-issue: ENG-12 Search', { metadata: { openchamberContext: { kind: 'repository-issue' } } });
+    const context = await load(async () => page([link, assistant('a1', 'Done')]));
+    const built = buildAssistPrompt(context.turns, { recap: true, suggestion: true }, 16_000);
+    expect(built).not.toBeNull();
+    expect(built.language).toBe('');
+    expect(built.text).not.toContain('User language sample');
+    expect(built.text.startsWith('Recent conversation turns, oldest first.')).toBe(true);
+  });
+
+  it('keeps suggestion and recap instructions isolated in system prompt', () => {
+    const suggestionOnly = buildAssistSystemPrompt({ recap: false, suggestion: true });
+    expect(suggestionOnly).toContain('"suggestion"');
+    expect(suggestionOnly).not.toContain('"recap"');
+    expect(suggestionOnly).toContain('pre-filled into the user\'s chat input box');
+    expect(suggestionOnly).toContain('Never start suggestion with assistant-style openings');
+
+    const recapOnly = buildAssistSystemPrompt({ recap: true, suggestion: false });
+    expect(recapOnly).toContain('"recap"');
+    expect(recapOnly).not.toContain('"suggestion"');
+  });
+
+  it('sanitizes wrappers and rejects assistant role inversions without dropping valid user prompts', () => {
+    expect(sanitizeSuggestion('Yes, I can do that! Please share the YouTube link or upload the transcript file.')).toBe('');
+    expect(sanitizeSuggestion('Sure, I can help with that.')).toBe('');
+    expect(sanitizeSuggestion('I\'d be happy to do that.')).toBe('');
+    expect(sanitizeSuggestion('Would you like me to run the tests?')).toBe('');
+    expect(sanitizeSuggestion('Let me know if you need anything else.')).toBe('');
+    expect(sanitizeSuggestion('How can I help?')).toBe('');
+    expect(sanitizeSuggestion('Shall I proceed?')).toBe('');
+
+    for (const empty of ['', '   ', 'none', 'N/A', 'null', 'nothing', 'empty', '...']) {
+      expect(sanitizeSuggestion(empty)).toBe('');
+    }
+
+    expect(sanitizeSuggestion('User: "Continue grabbing the English transcript."')).toBe('Continue grabbing the English transcript.');
+    expect(sanitizeSuggestion('Suggestion:  \'Run the test suite.\'')).toBe('Run the test suite.');
+    expect(sanitizeSuggestion('"foo" and "bar"')).toBe('"foo" and "bar"');
+
+    for (const valid of [
+      'Continue grabbing the English transcript.',
+      'Yes, run the tests now.',
+      'Sure, go ahead and commit.',
+      'Please share the diff summary.',
+      'I can test that locally, go ahead and merge.',
+      'I\'ve pushed the fix, open a PR.',
+    ]) {
+      expect(sanitizeSuggestion(valid)).toBe(valid);
+    }
   });
 });
