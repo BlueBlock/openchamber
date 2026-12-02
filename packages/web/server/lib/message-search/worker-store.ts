@@ -42,7 +42,13 @@ const wrapSyncStore = (store: MessageSearchStore): AsyncMessageSearchStore => ({
   search: async (...args) => store.search(...args),
   searchSessions: async (...args) => store.searchSessions(...args),
   optimizeFts: async () => store.optimizeFts(),
+<<<<<<< HEAD
   close: async (...args) => store.close(...args),
+=======
+  stats: async () => store.stats(),
+  compact: async (...args) => store.compact(...args),
+  close: async () => store.close(),
+>>>>>>> 192e48d77c (feat(storage): add automatic SQLite maintenance and retention pruning)
 });
 
 const reconstructError = (name: string | undefined, message: string): Error => {
@@ -211,6 +217,14 @@ export const openMessageSearchWorkerStore = async (
     optimizeFts: async () => {
       const reply = await send((id) => ({ id, method: 'optimizeFts', args: [] }));
       return reply.method === 'optimizeFts' ? reply.value : unexpectedReply('optimizeFts', reply.method);
+    },
+    stats: async () => {
+      const reply = await send((id) => ({ id, method: 'stats', args: [] }));
+      return reply.method === 'stats' ? reply.value : unexpectedReply('stats', reply.method);
+    },
+    compact: async (...args) => {
+      const reply = await send((id) => ({ id, method: 'compact', args }));
+      return reply.method === 'compact' ? reply.value : unexpectedReply('compact', reply.method);
     },
     close: async (...args) => {
       if (closed) return;

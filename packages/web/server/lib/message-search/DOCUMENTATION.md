@@ -287,6 +287,10 @@ directory counts) and `limit` (1..100, default 20). Its `next` is
 `DELETE .../message-search/index` deletes the file and answers the status
 afterwards; while search is on a new one starts at once.
 
+## Storage hygiene
+
+During backfill in `indexer.ts`, deleting dropped sessions tracks the removal count and runs `optimizeFts()` (`INSERT INTO messages_fts(messages_fts) VALUES('optimize')`) once after the deletion pass. When `store.ts` closes the index, it runs `PRAGMA wal_checkpoint(TRUNCATE)` and `PRAGMA optimize`, and also runs `VACUUM` if `freelist_count * page_size` exceeds 10 MiB. The same maintenance path is exposed via `stats()` and `compact()` through the worker store proxy and `runtime.ts` (`storageStats()` / `compact()`).
+
 Repeated query keys arrive as arrays, so every field accepts the shape it may
 take.
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import { OpenChamberVisualSettings } from './OpenChamberVisualSettings';
 import { SessionRetentionSettings } from './SessionRetentionSettings';
+import { DatabaseMaintenanceSettings } from './DatabaseMaintenanceSettings';
 import { SessionCostSettings } from './SessionCostSettings';
 import { FinishedWorktreesSettings } from './FinishedWorktreesSettings';
 import { SessionWorkSettings } from './SessionWorkSettings';
@@ -160,6 +161,7 @@ const SessionsSectionContent: React.FC<{ runtimeEndpointEpoch: number }> = ({ ru
             <SessionWorkSettings />
             <SessionCostSettings />
             <SessionRetentionSettings />
+            {!isVSCodeRuntime() && <DatabaseMaintenanceSettings key={`db-maintenance-${runtimeEndpointEpoch}`} />}
             {!isVSCodeRuntime() && <FinishedWorktreesSettings />}
             <SessionContextSettings key={`context-${runtimeEndpointEpoch}`} />
         </>

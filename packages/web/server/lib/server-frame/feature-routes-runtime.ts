@@ -37,6 +37,7 @@ import { registerProjectDirectoryRoutes, registerProjectSetupRoutes } from '../p
 import { registerAgentMemoryRoutes } from '../agent-memory/routes.js';
 import { registerSessionKnowledgeRoutes } from '../session-knowledge/routes.js';
 import { registerMessageSearchRoutes } from '../message-search/routes.js';
+import { registerDbMaintenanceRoutes } from '../opencode/db-maintenance-routes.js';
 import { registerMessageQueueRoutes } from '../message-queue/routes.js';
 import { registerAutoReviewRoutes } from '../auto-review/runtime.js';
 import { registerPrWatchRoutes } from '../pr-watch/routes.js';
@@ -178,7 +179,9 @@ type RouteDependencies =
     formatSettingsResponse: ReturnType<typeof createSettingsHelpers>['formatSettingsResponse'];
     buildOpenCodeUrl: ReturnType<typeof createOpenCodeNetworkRuntime>['buildOpenCodeUrl'];
     getOpenCodeAuthHeaders: () => Record<string, string>;
-    messageSearchRuntime: Parameters<typeof registerMessageSearchRoutes>[1]['messageSearchRuntime'];
+    messageSearchRuntime: Parameters<typeof registerMessageSearchRoutes>[1]['messageSearchRuntime']
+      & Parameters<typeof registerDbMaintenanceRoutes>[1]['messageSearchRuntime'];
+    dbMaintenance: Omit<Parameters<typeof registerDbMaintenanceRoutes>[1], 'messageSearchRuntime'>;
     sessionWarmingRuntime: Parameters<typeof registerSessionWarmingRoutes>[1]['sessionWarmingRuntime'];
     sessionTodosRuntime: Parameters<typeof registerSessionTodosRoutes>[1]['sessionTodosRuntime'];
     usageHistoryRuntime: Parameters<typeof registerUsageHistoryRoutes>[1]['usageHistoryRuntime'];
@@ -940,6 +943,10 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
     registerAgentMemoryRoutes(app, { agentMemoryRuntime, isAgentMemoryEnabled });
     registerSessionKnowledgeRoutes(app, { sessionKnowledgeRuntime });
     registerMessageSearchRoutes(app, { messageSearchRuntime });
+    registerDbMaintenanceRoutes(app, {
+      ...routeDependencies.dbMaintenance,
+      messageSearchRuntime,
+    });
     registerSessionTodosRoutes(app, { sessionTodosRuntime });
     registerUsageHistoryRoutes(app, { usageHistoryRuntime });
     registerSessionWarmingRoutes(app, {

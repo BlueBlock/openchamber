@@ -240,6 +240,36 @@ describe.skipIf(!open)('message search store', () => {
     expect(executed).toEqual(['PRAGMA wal_checkpoint(TRUNCATE)', 'PRAGMA optimize']);
   });
 
+  it('reports storage stats and vacuums freed pages on compact', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'message-search-compact-'));
+    temporaryDirectories.push(directory);
+    const file = path.join(directory, 'message-search.sqlite');
+    const store = openMessageSearchStore(open(file));
+    seedSession(store, 's1');
+    const payload = 'searchable '.repeat(400);
+    store.putMessages(
+      Array.from({ length: 40 }, (_, index) => ({
+        id: `m_${index}`,
+        sessionId: 's1',
+        role: 'user',
+        createdAt: index + 1,
+        text: `${payload} token_${index}`,
+      })),
+    );
+    store.deleteSession('s1');
+    store.optimizeFts();
+
+    const beforeCompact = store.stats();
+    expect(beforeCompact.pageCount).toBeGreaterThan(0);
+
+    const afterCompact = store.compact(0);
+    expect(afterCompact.freelistCount).toBe(0);
+    store.close();
+
+    const walSize = fs.existsSync(`${file}-wal`) ? fs.statSync(`${file}-wal`).size : 0;
+    expect(walSize).toBe(0);
+  });
+
   describe('giving freed space back to the disk on an idle close', () => {
     const indexFile = () => {
       const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'message-search-reclaim-'));

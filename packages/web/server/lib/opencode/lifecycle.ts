@@ -121,6 +121,10 @@ export interface OpenCodeLifecycleDependencies {
   managedStartupTimeoutMs?: number;
   now?: () => number;
   topUpV1SessionMigration?: typeof topUpV1Migration;
+  runDbMaintenance?: ((options: {
+    env: ProcessEnvironment;
+    topUpStatus: Awaited<ReturnType<typeof topUpV1Migration>>['status'];
+  }) => void | Promise<void>) | null;
   checkOpenCodeBinary?: (launch: ManagedOpenCodeLaunchSpec) => Promise<string>;
   diagnosticJournal?: DiagnosticJournal;
   sharedService?: SharedOpenCodeServiceConnector | null;
@@ -277,6 +281,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     managedStartupTimeoutMs = 30_000,
     now = Date.now,
     topUpV1SessionMigration = topUpV1Migration,
+    runDbMaintenance = null,
     checkOpenCodeBinary = requireOpenCodeV2,
     diagnosticJournal = serverDiagnosticJournal,
     sharedService = null,
@@ -704,13 +709,22 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     });
     phaseStartedAt = performance.now();
 
+    let topUpResult: Awaited<ReturnType<typeof topUpV1Migration>> | undefined;
     try {
-      const topUp = await topUpV1SessionMigration({ env: inheritedEnv, launch: resolveManagedOpenCodeLaunchSpec(resolvedBinary) });
-      if (topUp && topUp.status !== 'skipped') {
-        console.log('[OpenCode] V1 session migration top-up:', topUp);
+      topUpResult = await topUpV1SessionMigration({ env: inheritedEnv, launch: resolveManagedOpenCodeLaunchSpec(resolvedBinary) });
+      if (topUpResult && topUpResult.status !== 'skipped') {
+        console.log('[OpenCode] V1 session migration top-up:', topUpResult);
       }
     } catch (error) {
       console.warn('[OpenCode] V1 session migration top-up failed:', error instanceof Error ? error.message : error);
+    }
+
+    if (runDbMaintenance) {
+      try {
+        await runDbMaintenance({ env: inheritedEnv, topUpStatus: topUpResult?.status ?? 'skipped' });
+      } catch (error) {
+        console.warn('[OpenCode] Pre-spawn database maintenance failed:', error instanceof Error ? error.message : error);
+      }
     }
 
     managedProcessEnv = processEnv;

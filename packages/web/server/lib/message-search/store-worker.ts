@@ -53,6 +53,8 @@ if (!opener || !indexPath) {
         case 'search': return { id: call.id, ok: true, method: call.method, value: activeStore.search(...call.args) };
         case 'searchSessions': return { id: call.id, ok: true, method: call.method, value: activeStore.searchSessions(...call.args) };
         case 'optimizeFts': return { id: call.id, ok: true, method: call.method, value: activeStore.optimizeFts() };
+        case 'stats': return { id: call.id, ok: true, method: call.method, value: activeStore.stats() };
+        case 'compact': return { id: call.id, ok: true, method: call.method, value: activeStore.compact(...call.args) };
         case 'close': return { id: call.id, ok: true, method: call.method, value: activeStore.close(...call.args) };
       }
     };

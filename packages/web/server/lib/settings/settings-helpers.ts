@@ -106,7 +106,7 @@ const lastSelectedModelSchema = z.string().trim().min(1).max(512);
 type BooleanSettingsKey =
   | 'useSystemTheme' | 'workStatusPanelEnabled' | 'workStatusHiddenSectionsExplicit' | 'workStatusSectionOrderExplicit'
   | 'desktopLanAccessEnabled' | 'desktopKeepAwakeEnabled' | 'desktopMinimizeToTrayEnabled' | 'desktopMacMenuBarEnabled'
-  | 'desktopLinuxNativeFrame' | 'messageSearchEnabled'
+  | 'desktopLinuxNativeFrame' | 'messageSearchEnabled' | 'dbMaintenanceAuto' | 'dbPurgeCompletedV1'
   | 'sidebarKeepWorkInPlace' | 'sidebarKeepPinnedInPlace' | 'sidebarSplitByComputer' | 'sidebarShowChatsSection' | 'sidebarShowWorkSection'
   | 'sidebarShowPinnedSection' | 'sidebarDetailedZoneRows' | 'sidebarShowSubagentSessions' | 'sidebarShowOtherMachines' | 'sidebarWorktreeNameByBranch'
   | 'draftStartersVisible' | 'draftStartersCraftGoalAdded' | 'draftStartersScheduleTaskAdded'
@@ -151,7 +151,7 @@ type NumberSettingsKey =
   | 'inputHistoryLimit' | 'sidebarSessionBatchSize' | 'liveBrowserTabLimit' | 'sessionGoalMaxAutoTurns'
   | 'sessionGoalDefaultBudget' | 'sessionCostWarnThreshold' | 'sessionCostCriticalThreshold' | 'sessionWorkAutoDoneDays' | 'summaryThreshold' | 'summaryLength' | 'maxLastMessageLength' | 'autoDeleteAfterDays' | 'nodeAgentSlots'
   | 'tunnelSessionTtlMs' | 'tunnelHttpsPort' | 'fontSize' | 'chatFontSize' | 'terminalFontSize' | 'editorFontSize'
-  | 'padding' | 'cornerRadius' | 'inputBarOffset';
+  | 'padding' | 'cornerRadius' | 'inputBarOffset' | 'dbSessionRetentionDays' | 'dbPruneAbandonedDays' | 'dbLastMaintenanceAt';
 
 type StringArraySettingsKey =
   | 'workStatusHiddenSections' | 'workStatusSectionOrder' | 'sidebarHiddenSections' | 'sidebarPageOrder' | 'sidebarHiddenPages' | 'securityScopedBookmarks'
@@ -234,6 +234,39 @@ export type SanitizedSettings = Partial<Record<BooleanSettingsKey, boolean>>
   };
 
 export const isMessageSearchEnabled = (settings: SettingsDocument | null | undefined) => settings?.messageSearchEnabled !== false;
+
+const DB_SESSION_RETENTION_MAX_DAYS = 3_650;
+const DB_PRUNE_ABANDONED_MAX_DAYS = 365;
+
+export interface DbMaintenanceSettings {
+  auto: boolean;
+  sessionRetentionDays: number;
+  pruneAbandonedDays: number;
+  purgeCompletedV1: boolean;
+  lastMaintenanceAt: number | null;
+}
+
+export const getDbMaintenanceSettings = (settings: SettingsDocument | null | undefined): DbMaintenanceSettings => {
+  const rawRetention = settings?.dbSessionRetentionDays;
+  const sessionRetentionDays = isFiniteNumber(rawRetention)
+    ? Math.max(0, Math.min(DB_SESSION_RETENTION_MAX_DAYS, Math.round(rawRetention)))
+    : 0;
+  const rawAbandoned = settings?.dbPruneAbandonedDays;
+  const pruneAbandonedDays = isFiniteNumber(rawAbandoned)
+    ? Math.max(0, Math.min(DB_PRUNE_ABANDONED_MAX_DAYS, Math.round(rawAbandoned)))
+    : 0;
+  const rawLastAt = settings?.dbLastMaintenanceAt;
+  const lastMaintenanceAt = isFiniteNumber(rawLastAt) && rawLastAt >= 0
+    ? Math.round(rawLastAt)
+    : null;
+  return {
+    auto: settings?.dbMaintenanceAuto !== false,
+    sessionRetentionDays,
+    pruneAbandonedDays,
+    purgeCompletedV1: settings?.dbPurgeCompletedV1 !== false,
+    lastMaintenanceAt,
+  };
+};
 
 export const createSettingsHelpers = (dependencies: SettingsHelpersDependencies) => {
   const {
@@ -534,6 +567,21 @@ export const createSettingsHelpers = (dependencies: SettingsHelpersDependencies)
     }
     if (isBoolean(candidate.messageSearchEnabled)) {
       result.messageSearchEnabled = candidate.messageSearchEnabled;
+    }
+    if (isBoolean(candidate.dbMaintenanceAuto)) {
+      result.dbMaintenanceAuto = candidate.dbMaintenanceAuto;
+    }
+    if (isFiniteNumber(candidate.dbSessionRetentionDays)) {
+      result.dbSessionRetentionDays = Math.max(0, Math.min(DB_SESSION_RETENTION_MAX_DAYS, Math.round(candidate.dbSessionRetentionDays)));
+    }
+    if (isFiniteNumber(candidate.dbPruneAbandonedDays)) {
+      result.dbPruneAbandonedDays = Math.max(0, Math.min(DB_PRUNE_ABANDONED_MAX_DAYS, Math.round(candidate.dbPruneAbandonedDays)));
+    }
+    if (isBoolean(candidate.dbPurgeCompletedV1)) {
+      result.dbPurgeCompletedV1 = candidate.dbPurgeCompletedV1;
+    }
+    if (isFiniteNumber(candidate.dbLastMaintenanceAt) && candidate.dbLastMaintenanceAt >= 0) {
+      result.dbLastMaintenanceAt = Math.round(candidate.dbLastMaintenanceAt);
     }
     if (isString(candidate.desktopUiPassword)) {
       result.desktopUiPassword = candidate.desktopUiPassword.trim();
@@ -1289,6 +1337,7 @@ export const createSettingsHelpers = (dependencies: SettingsHelpersDependencies)
     const appNameFields: AppNameFields = {};
     if (pwaAppName) appNameFields.pwaAppName = pwaAppName;
     const desktopFields: DesktopSettingsFields = {};
+    const dbMaintenance = getDbMaintenanceSettings(sanitized);
     if (process.env.OPENCHAMBER_RUNTIME === 'desktop') {
       desktopFields.desktopLanAccessActive = process.env.OPENCHAMBER_DESKTOP_LAN_ACCESS_ACTIVE === 'true';
       desktopFields.desktopLanAccessBlockedReason =
@@ -1313,6 +1362,11 @@ export const createSettingsHelpers = (dependencies: SettingsHelpersDependencies)
       inputHistoryLimit,
       messageSearchEnabled: isMessageSearchEnabled(sanitized),
       suppressMobilePushWhileDesktopActive: sanitized.suppressMobilePushWhileDesktopActive ?? false,
+      dbMaintenanceAuto: dbMaintenance.auto,
+      dbSessionRetentionDays: dbMaintenance.sessionRetentionDays,
+      dbPruneAbandonedDays: dbMaintenance.pruneAbandonedDays,
+      dbPurgeCompletedV1: dbMaintenance.purgeCompletedV1,
+      dbLastMaintenanceAt: dbMaintenance.lastMaintenanceAt,
       ...sessionWorkResponseFields(sanitized),
       securityScopedBookmarks: bookmarks,
       pinnedDirectories: normalizeStringArray(settings.pinnedDirectories),

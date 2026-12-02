@@ -42,6 +42,7 @@ import { openCodeProxyI18n } from './opencode-proxy.i18n';
 import { workStatusAccountsI18n } from './work-status-accounts.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
 import { usageAccountSourceI18n } from './usage-account-source.i18n';
+import { dbMaintenanceI18n } from './db-maintenance.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
 import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
@@ -281,6 +282,7 @@ export const dict: Record<I18nKey, string> = {
   ...workStatusAccountsI18n['zh-TW'],
   ...compactionSettingsI18n['zh-TW'],
   ...usageAccountSourceI18n['zh-TW'],
+  ...dbMaintenanceI18n['zh-TW'],
   ...heapSnapshotI18n['zh-TW'],
   ...consoleBudgetsI18n['zh-TW'],
   ...imageToolI18n['zh-TW'],

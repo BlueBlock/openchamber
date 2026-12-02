@@ -9,7 +9,7 @@ import { LOCALES } from '../../../../ui/src/lib/i18n/runtime.ts';
 import {
   DEFAULT_INPUT_HISTORY_LIMIT,
 } from './input-history-scope.js';
-import { createSettingsHelpers, isMessageSearchEnabled } from './settings-helpers.js';
+import { createSettingsHelpers, getDbMaintenanceSettings, isMessageSearchEnabled } from './settings-helpers.js';
 import { createProjectIdFromPath } from '../projects/project-id.js';
 import { isRecord, isString } from '../shared/object-guards.js';
 import { createSettingsNormalizationRuntime } from './settings-normalization-runtime.js';
@@ -1199,6 +1199,7 @@ describe('settings registry gate', () => {
     desktopLanAccessEnabled: true, desktopKeepAwakeEnabled: true, desktopMinimizeToTrayEnabled: true, desktopUpdateChannel: 'canary', serverUpdateChannel: 'canary', desktopMacMenuBarEnabled: true, desktopLinuxNativeFrame: true, sidebarShowChatsSection: false, sidebarShowWorkSection: false, sidebarShowPinnedSection: true, sidebarDetailedZoneRows: true, sidebarShowSubagentSessions: true, sidebarShowOtherMachines: false, sidebarWorktreeNameByBranch: true,
     desktopUiPassword: 'secret', githubClientId: 'client', githubScopes: 'repo', gitlabClientId: 'gitlab-client', skillCatalogs: [{ id: 'c', label: 'C', source: 'https://x' }],
     defaultGitIdentityId: 'global', permissionAutoAccept: { sessions: { s: true }, revision: 1 }, permissionDefaultMode: 'safety', messageSearchEnabled: true,
+    dbMaintenanceAuto: true, dbSessionRetentionDays: 60, dbPruneAbandonedDays: 7, dbPurgeCompletedV1: true, dbLastMaintenanceAt: 1700000000000,
     agentControlToolEnabled: true, agentScheduleToolEnabled: true, agentWebToolEnabled: true, browserProvider: 'builtin', agentMemoryToolEnabled: true, agentMemoryDreamingEnabled: true, agentMemoryDreamingModel: 'openai/gpt-mini', agentMemoryDreamingVariant: 'low', agentKnowledgeToolEnabled: true, agentNotifyToolEnabled: true, agentRenderToolEnabled: true, agentImageToolEnabled: true, agentSecretToolEnabled: true, agentUsageToolEnabled: true, agentTerminalToolEnabled: true, agentActionsToolEnabled: true, agentImageModel: 'openrouter/openai/gpt-image-2', agentWorkflowToolEnabled: true, agentWorkflowAutoApprove: true, agentWorkflowAutoApproveLeads: true, leadsAutoCompact: true, isolatedSpacesEnabled: true, isolatedSpacesIdleStop: { enabled: true, hours: 4 }, isolatedSpacesSshHost: 'me@box.local:2222', openCodeUpdateToastDismissedVersion: '1.0.0',
     autoDeleteEnabled: true, autoDeleteAfterDays: 30, sessionRetentionOnlyArchived: false, sessionRetentionIncludeInWork: true, sessionRetentionAction: 'archive', mergedWorktreeCleanupEnabled: true, worktreeArchiveOnDoneEnabled: true, terminalShell: 'zsh', terminalLoginShells: ['zsh'], terminalCloseOnExit: false, terminalOpenOnProjectAction: false,
     openInAppId: 'vscode', dictationEnabled: true, dictationAutoSend: true, sttProvider: 'local', sttServerUrl: 'http://localhost:8001/v1', sttEndpointPath: '/speech_to_text', sttKeyProvider: 'gateway', sttModel: 'm', sttLocalModel: 'm', sttLanguage: 'en', sttPrompt: 'Español e inglés.\nOpenChamber', sttCorrectTranscript: true,
@@ -1560,5 +1561,40 @@ describe('project registry merge', () => {
       projectRemovals: { [aliasId]: 0 },
     });
     expect(delayedAliasClose.projects.map((entry) => entry.path)).toEqual([canonicalPath, beta.path]);
+  });
+});
+
+describe('db maintenance settings', () => {
+  it('defaults retention to 0 (off) and clamps updated bounds', () => {
+    const helpers = createTestHelpers();
+    expect(getDbMaintenanceSettings(undefined)).toEqual({
+      auto: true,
+      sessionRetentionDays: 0,
+      pruneAbandonedDays: 0,
+      purgeCompletedV1: true,
+      lastMaintenanceAt: null,
+    });
+    expect(helpers.formatSettingsResponse({})).toMatchObject({
+      dbMaintenanceAuto: true,
+      dbSessionRetentionDays: 0,
+      dbPruneAbandonedDays: 0,
+      dbPurgeCompletedV1: true,
+      dbLastMaintenanceAt: null,
+    });
+    const sanitized = helpers.sanitizeSettingsUpdate({
+      dbMaintenanceAuto: false,
+      dbSessionRetentionDays: 9999,
+      dbPruneAbandonedDays: -10,
+      dbPurgeCompletedV1: false,
+      dbLastMaintenanceAt: 1700000000123.6,
+    });
+    expect(sanitized).toEqual({
+      dbMaintenanceAuto: false,
+      dbSessionRetentionDays: 3650,
+      dbPruneAbandonedDays: 0,
+      dbPurgeCompletedV1: false,
+      dbLastMaintenanceAt: 1700000000124,
+    });
+    expect(helpers.sanitizeSettingsUpdate({ dbLastMaintenanceAt: -5 })).not.toHaveProperty('dbLastMaintenanceAt');
   });
 });

@@ -124,13 +124,76 @@ export const createMessageSearchRuntime = ({
     }
   };
 
-  const indexSize = async () => {
-    let bytes = 0;
-    for (const suffix of INDEX_FILE_SUFFIXES) {
-      const stat = await fsPromises.stat(`${indexPath}${suffix}`).catch(() => null);
-      if (stat) bytes += stat.size;
+  const indexFileSizes = async () => {
+    const dbBytes = (await fsPromises.stat(indexPath).catch(() => null))?.size ?? 0;
+    const walBytes = (await fsPromises.stat(`${indexPath}-wal`).catch(() => null))?.size ?? 0;
+    const shmBytes = (await fsPromises.stat(`${indexPath}-shm`).catch(() => null))?.size ?? 0;
+    return { dbBytes, walBytes, shmBytes, totalBytes: dbBytes + walBytes + shmBytes };
+  };
+
+  const indexSize = async () => (await indexFileSizes()).totalBytes;
+
+  const inspectOfflineStats = async () => {
+    const sizes = await indexFileSizes();
+    if (!open || sizes.dbBytes === 0) {
+      return {
+        state: open ? (enabled && failed ? 'failed' as const : 'off' as const) : ('unsupported' as const),
+        ...sizes,
+        freelistBytes: 0,
+        reclaimableBytes: sizes.walBytes,
+      };
     }
-    return bytes;
+    let conn;
+    try {
+      conn = open(indexPath);
+      const pageSize = Number(conn.get('PRAGMA page_size')?.page_size ?? 4096);
+      const freelistCount = Number(conn.get('PRAGMA freelist_count')?.freelist_count ?? 0);
+      const freelistBytes = freelistCount * pageSize;
+      return {
+        state: enabled && failed ? 'failed' as const : 'off' as const,
+        ...sizes,
+        freelistBytes,
+        reclaimableBytes: freelistBytes + sizes.walBytes,
+      };
+    } catch {
+      return {
+        state: enabled && failed ? 'failed' as const : 'off' as const,
+        ...sizes,
+        freelistBytes: 0,
+        reclaimableBytes: sizes.walBytes,
+      };
+    } finally {
+      try {
+        conn?.close();
+      } catch {
+        conn = undefined;
+      }
+    }
+  };
+
+  const readStorageStats = async () => {
+    if (!open) {
+      return {
+        state: 'unsupported' as const,
+        dbBytes: 0,
+        walBytes: 0,
+        shmBytes: 0,
+        totalBytes: 0,
+        freelistBytes: 0,
+        reclaimableBytes: 0,
+      };
+    }
+    if (engine) {
+      const storeStats = await engine.store.stats();
+      const sizes = await indexFileSizes();
+      return {
+        state: 'on' as const,
+        ...sizes,
+        freelistBytes: storeStats.freelistBytes,
+        reclaimableBytes: storeStats.freelistBytes + sizes.walBytes,
+      };
+    }
+    return inspectOfflineStats();
   };
 
   if (open) {
@@ -253,6 +316,39 @@ export const createMessageSearchRuntime = ({
       const sizeBytes = await indexSize();
       if (engine) return { state: 'on', sizeBytes, index: await engine.indexer.status() };
       return { state: enabled && failed ? 'failed' : 'off', sizeBytes, index: null };
+    },
+
+    storageStats: async () => {
+      if (!open) return readStorageStats();
+      await transition;
+      return readStorageStats();
+    },
+
+    compact: async () => {
+      if (!open) return readStorageStats();
+      await enqueue(async () => {
+        if (engine) {
+          await engine.store.compact(0);
+          return;
+        }
+        const sizes = await indexFileSizes();
+        if (sizes.dbBytes === 0) return;
+        let conn;
+        try {
+          conn = open(indexPath);
+          conn.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+          conn.exec('PRAGMA optimize');
+          conn.exec('VACUUM');
+          conn.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        } finally {
+          try {
+            conn?.close();
+          } catch {
+            conn = undefined;
+          }
+        }
+      });
+      return readStorageStats();
     },
 
     stop: () => enqueue(async () => {

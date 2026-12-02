@@ -58,6 +58,7 @@ import {
 } from './lib/event-stream/index.js';
 import { createFsSearchRuntime as createFsSearchRuntimeFactory } from './lib/fs/search.js';
 import { createOpenCodeLifecycleRuntime, type OpenCodeLifecycleState } from './lib/opencode/lifecycle.js';
+import { runOpenCodeDbMaintenance } from './lib/opencode/db-maintenance.js';
 import { createWebManagedProcessRegistry, protectedManagedInstanceIds } from './lib/opencode/managed-process-registry.js';
 import { readWarmupDirectories } from './lib/opencode/default-directory.js';
 import { activeOpenCodeProxy } from './lib/opencode/managed-proxy-env.js';
@@ -70,7 +71,7 @@ import { createOpenCodeAuthStateRuntime } from './lib/opencode/auth-state-runtim
 import { createProjectDirectoryRuntime } from './lib/projects/project-directory-runtime.js';
 import { createServerCanonicalPaths } from './lib/settings/canonical-paths.js';
 import { createSettingsNormalizationRuntime } from './lib/settings/settings-normalization-runtime.js';
-import { createSettingsHelpers, isMessageSearchEnabled, type SettingsDocument } from './lib/settings/settings-helpers.js';
+import { createSettingsHelpers, getDbMaintenanceSettings, isMessageSearchEnabled, type SettingsDocument } from './lib/settings/settings-helpers.js';
 import { createThemeRuntime } from './lib/appearance/theme-runtime.js';
 import { createFeatureRoutesRuntime } from './lib/server-frame/feature-routes-runtime.js';
 import { createPluginSwitchStore } from './lib/opencode/plugin-switches.js';
@@ -1805,6 +1806,26 @@ const openCodeLifecycleRuntime = createOpenCodeLifecycleRuntime({
   },
   getManagedOpenCodeEnv: async () => (retireClaudePlugin({ buildOpenCodeUrl, getOpenCodeAuthHeaders, directory: await openCodeLifecycleRuntime.getDefaultOpenCodeDirectory(), notify: (payload) => broadcastUiNotification(payload) }), Object.assign({ OPENCHAMBER_CHATS_DIR }, managedConfigRuntime ? await managedConfigRuntime.buildManagedChildEnv() : undefined)),
   getUserEnvironment: () => environmentRuntime.forOpenCode(),
+  runDbMaintenance: async ({ env, topUpStatus }) => {
+    const rawSettings = await readSettingsFromDiskMigrated().catch(() => null);
+    const settings = getDbMaintenanceSettings(rawSettings);
+    const archiveEntries = await openChamberSessionService.archiveStore.getAll().catch(() => ({}));
+    const archivedSessionIds = Object.entries(archiveEntries)
+      .filter(([, value]) => value !== null)
+      .map(([id]) => id);
+    const outcome = runOpenCodeDbMaintenance({
+      env,
+      settings,
+      topUpStatus,
+      archivedSessionIds,
+    });
+    if (outcome.status === 'completed' && outcome.completedAt) {
+      await persistSettings({ dbLastMaintenanceAt: outcome.completedAt }).catch(() => {});
+      console.log(
+        `[OpenCode] Database maintenance completed (pruned=${outcome.prunedSessions}, purgedV1=${outcome.purgedV1Rows}, orphans=${outcome.cleanedOrphans}).`,
+      );
+    }
+  },
   sharedService: createSharedOpenCodeServiceConnector({ readSettings: () => readSettingsFromDiskMigrated(), resolveBinary: () => ensureOpencodeCliEnv(), buildEnv: () => ({ ...getLoginShellEnvSnapshot(), ...process.env, PATH: buildManagedOpenCodePath() }), setAuthPassword: (password, source) => openCodeAuthStateRuntime.setOpenCodeAuthState(password, source), resolveLaunch: (binary) => resolveManagedOpenCodeLaunchSpec(binary) }),
 });
 
@@ -2727,6 +2748,22 @@ async function main(options: WebUiServerOptions = {}) {
     environmentStore, environmentRuntime,
     listConfiguredProjects,
     messageSearchRuntime,
+    dbMaintenance: {
+      readDbMaintenanceSettings: async () => getDbMaintenanceSettings(await readSettingsFromDiskMigrated()),
+      persistLastMaintenanceAt: async (timestamp: number) => {
+        await persistSettings({ dbLastMaintenanceAt: timestamp });
+      },
+      isManagedOpenCode: () => !isExternalOpenCode && !ENV_SKIP_OPENCODE_START && !openCodeLifecycleRuntime.isConnectedViaSharedService(),
+      getDbEnv: () => ({ ...getLoginShellEnvSnapshot(), ...process.env }),
+      getActiveSessionCount,
+      getArchivedSessionIds: async () => {
+        const archiveEntries = await openChamberSessionService.archiveStore.getAll().catch(() => ({}));
+        return Object.entries(archiveEntries)
+          .filter(([, value]) => value !== null)
+          .map(([id]) => id);
+      },
+      restartOpenCodeWhileStopped: (whileStopped) => openCodeLifecycleRuntime.restartOpenCode('db-maintenance', { whileStopped }),
+    },
     sessionWarmingRuntime,
     sessionTodosRuntime,
     usageHistoryRuntime,

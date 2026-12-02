@@ -247,6 +247,30 @@ export const openMessageSearchStore = (connection: SqliteConnection) => {
     [sessionId],
   );
 
+  const DEFAULT_SHUTDOWN_VACUUM_BYTES = 10 * 1024 * 1024;
+
+  const readStats = () => {
+    const pageSize = Number(connection.get('PRAGMA page_size')?.page_size ?? 4096);
+    const pageCount = Number(connection.get('PRAGMA page_count')?.page_count ?? 0);
+    const freelistCount = Number(connection.get('PRAGMA freelist_count')?.freelist_count ?? 0);
+    return { pageSize, pageCount, freelistCount, freelistBytes: freelistCount * pageSize };
+  };
+
+  const compactStore = (vacuumThresholdBytes = DEFAULT_SHUTDOWN_VACUUM_BYTES) => {
+    connection.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    connection.exec('PRAGMA optimize');
+    const current = readStats();
+    if (current.freelistBytes > vacuumThresholdBytes || (vacuumThresholdBytes === 0 && current.freelistCount > 0)) {
+      try {
+        connection.exec('VACUUM');
+      } catch (error) {
+        console.warn('[message-search] VACUUM skipped during maintenance:', error instanceof Error ? error.message : error);
+      }
+      connection.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    }
+    return readStats();
+  };
+
   return {
     readSession,
 
@@ -465,6 +489,10 @@ export const openMessageSearchStore = (connection: SqliteConnection) => {
     optimizeFts: () => {
       connection.run("INSERT INTO messages_fts(messages_fts) VALUES('optimize')");
     },
+
+    stats: readStats,
+
+    compact: compactStore,
 
     close: (options?: { skipMaintenance?: boolean; reclaimSpace?: boolean }) => {
       if (!options?.skipMaintenance) {
