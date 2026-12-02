@@ -183,3 +183,42 @@ test('createSystemShutdownTracker uses grace window on macOS and permanent shutd
   clock += 300_000;
   assert.equal(linuxTracker.isActive(), true);
 });
+
+test('tryInstallUpdateOnQuit routes custom SMB updates through installCustomSmbUpdate', () => {
+  const app = { isPackaged: true, isInApplicationsFolder: () => true };
+  const autoUpdater = Object.assign(new EventEmitter(), {
+    quitAndInstall: () => {
+      throw new Error('autoUpdater.quitAndInstall should not be called for custom SMB updates');
+    },
+  });
+  const state = {
+    pendingUpdate: {
+      customSmb: true,
+      version: '2.8.2 (2026-12-02 13:11:34)',
+      downloaded: true,
+    },
+    installingUpdate: false,
+  };
+  const installed = [];
+  let fallbackExits = 0;
+
+  assert.equal(tryInstallUpdateOnQuit({
+    app,
+    autoUpdater,
+    state,
+    log: noopLog,
+    readAutoUpdateEnabled: () => true,
+    isLinuxPackageInstall: () => false,
+    installCustomSmbUpdate: (pending) => {
+      installed.push(pending.version);
+    },
+    onFallbackExit: () => {
+      fallbackExits += 1;
+    },
+    platform: 'win32',
+  }), true);
+
+  assert.deepEqual(installed, ['2.8.2 (2026-12-02 13:11:34)']);
+  assert.equal(fallbackExits, 1);
+  assert.equal(state.installingUpdate, true);
+});

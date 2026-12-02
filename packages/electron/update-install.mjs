@@ -10,6 +10,7 @@ export const installDownloadedDesktopUpdate = ({
   installLinuxPackage,
   readLinuxPackageType,
   performConfirmedQuit,
+  installCustomSmbUpdate,
 }) => new Promise((resolve, reject) => {
   let settled = false;
   let graceTimer;
@@ -53,6 +54,16 @@ export const installDownloadedDesktopUpdate = ({
         }),
       ]);
       if (settled) return;
+      if (state.pendingUpdate?.customSmb && typeof installCustomSmbUpdate === 'function') {
+        log.info('[electron] handing control to the custom SMB installer');
+        autoUpdater.off('error', fail);
+        await installCustomSmbUpdate(state.pendingUpdate);
+        settled = true;
+        resolve(null);
+        state.updateInstallPending = false;
+        void performConfirmedQuit({ relaunch: false, installOnQuit: false });
+        return;
+      }
       if (isLinuxPackageInstall()) {
         log.info('[electron] installing the downloaded package');
         autoUpdater.off('error', fail);

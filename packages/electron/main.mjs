@@ -115,6 +115,12 @@ import { assertUpdaterCapability, enableMacosDirectContentsUpdates, readLinuxPac
 import { relaunchAfterExit } from './linux-relaunch.mjs';
 import { installLinuxPackage } from './linux-package-install.mjs';
 import { checkForDesktopUpdate, markDesktopUpdateDownloaded } from './updater-check.mjs';
+import {
+  checkForCustomSmbUpdate,
+  launchCustomSmbInstaller,
+  resolveCustomSmbUpdaterConfig,
+  stageCustomSmbUpdate,
+} from './custom-smb-updater.mjs';
 import { createSystemShutdownTracker, downloadDesktopUpdateWithProgress, handleDesktopUpdatePreferenceCommand, isAutoUpdateSupported, readAutoUpdateEnabled, startBackgroundDesktopUpdateDownload, tryInstallUpdateOnQuit } from './auto-update.mjs';
 import { resolveUpdaterChannel } from './updater-channel.mjs';
 import { convertShortcutComboToAccelerator, MINI_CHAT_GLOBAL_SHORTCUT_SETTING_KEY, normalizeStoredShortcutCombo, selectMiniChatGlobalShortcutAction } from './mini-chat-global-shortcut.mjs';
@@ -519,7 +525,13 @@ const performConfirmedQuit = async ({ relaunch = false, installOnQuit = true } =
   } catch (error) {
     log.warn('[electron] background shutdown failed:', error);
   } finally {
-    if (installAfterQuit && !systemShutdown.isActive() && tryInstallUpdateOnQuit({ app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall, onFallbackExit: () => app.exit(0) })) return;
+    if (installAfterQuit && !systemShutdown.isActive() && tryInstallUpdateOnQuit({
+      app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall,
+      installCustomSmbUpdate: (pending) => launchCustomSmbInstaller({ pendingUpdate: pending, currentPid: process.pid, silent: true, log }),
+      onFallbackExit: () => app.exit(0),
+    })) {
+      return;
+    }
     app.exit(relaunch ? relaunchApp() : 0);
   }
 };
@@ -2958,11 +2970,47 @@ const resolveInitialUrl = async ({ onPlainLocalBoot = null } = {}) => {
 const UPDATER_E2E_BUILD = typeof __OPENCHAMBER_UPDATER_E2E_BUILD__ !== 'undefined'
   && __OPENCHAMBER_UPDATER_E2E_BUILD__ === true;
 
+const CUSTOM_SMB_UPDATER_CONFIG = resolveCustomSmbUpdaterConfig({
+  platform: process.platform,
+  resourcesPath: process.resourcesPath,
+  env: process.env,
+});
+
 const readUpdateChannel = () => normalizeUpdateChannel(readSettingsRoot().desktopUpdateChannel, APP_VERSION);
 const isDesktopAutoUpdateEnabled = () => readAutoUpdateEnabled(readSettingsRoot);
+const downloadPendingCustomSmbUpdate = async () => {
+  const version = state.pendingUpdate?.version;
+  await stageCustomSmbUpdate({
+    state,
+    onProgress: (payload) => {
+      if (payload?.event === 'Progress') {
+        const total = Number(payload.data?.total || 0);
+        const downloaded = Number(payload.data?.downloaded || 0);
+        setTaskbarProgress(total > 0 ? Math.max(0, Math.min(1, downloaded / total)) : 0.01);
+      } else if (payload?.event === 'Started') {
+        setTaskbarProgress(0.01);
+      } else if (payload?.event === 'Finished') {
+        setTaskbarProgress(-1);
+      }
+      emitToAllWindows('openchamber:update-progress', mapUpdaterProgressEvent(payload));
+    },
+  });
+  setTaskbarProgress(-1);
+  if (state.pendingUpdate?.downloaded && state.pendingUpdate.version === version) {
+    const release = { version: state.pendingUpdate.version, channel: state.updaterChannel || readUpdateChannel() };
+    void idleUpdateController.noteRelease(release);
+    emitToAllWindows('openchamber:update-downloaded', release);
+  }
+};
 const maybeDownloadUpdateInBackground = () => {
   void startBackgroundDesktopUpdateDownload({
-    app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall,
+    app,
+    autoUpdater,
+    state,
+    log,
+    readAutoUpdateEnabled: isDesktopAutoUpdateEnabled,
+    isLinuxPackageInstall,
+    downloadCustomSmbUpdate: downloadPendingCustomSmbUpdate,
   });
 };
 
@@ -2995,6 +3043,10 @@ const applyUpdaterChannel = (channel, source = pickUpdaterSource({ mirrorFailedA
 
 const setupAutoUpdater = () => {
   if (!app.isPackaged) return;
+  if (CUSTOM_SMB_UPDATER_CONFIG) {
+    log.info('[electron] custom SMB updater configured', { sharePaths: CUSTOM_SMB_UPDATER_CONFIG.sharePaths });
+    return;
+  }
   enableMacosDirectContentsUpdates({ app, systemPreferences });
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
@@ -3061,6 +3113,7 @@ const installDownloadedUpdate = () => {
     installLinuxPackage,
     readLinuxPackageType,
     performConfirmedQuit,
+    installCustomSmbUpdate: (pending) => launchCustomSmbInstaller({ pendingUpdate: pending, currentPid: process.pid, silent: false, log }),
   });
 };
 
@@ -4229,6 +4282,37 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
 
     case 'desktop_check_for_updates': {
       assertUpdaterCapability({ packaged: app.isPackaged });
+      if (CUSTOM_SMB_UPDATER_CONFIG) {
+        const channel = readUpdateChannel();
+        const check = checkForCustomSmbUpdate({
+          config: CUSTOM_SMB_UPDATER_CONFIG,
+          currentVersion: APP_VERSION,
+          pendingUpdate: state.pendingUpdate,
+        });
+        state.updateCheck = check;
+        let customResult;
+        try {
+          customResult = await check;
+        } finally {
+          if (state.updateCheck === check) state.updateCheck = null;
+        }
+        state.pendingUpdate = customResult.pendingUpdate;
+        void idleUpdateController.noteRelease(customResult.pendingUpdate?.downloaded ? {
+          version: customResult.pendingUpdate.version,
+          channel,
+        } : null);
+        if (customResult.available && !customResult.pendingUpdate?.downloaded) {
+          maybeDownloadUpdateInBackground();
+        }
+        return {
+          available: customResult.available,
+          downloaded: customResult.pendingUpdate?.downloaded === true,
+          currentVersion: customResult.currentVersion,
+          version: customResult.available ? customResult.nextVersion : null,
+          body: customResult.body || null,
+          date: customResult.date || null,
+        };
+      }
       if (state.updateCheck && readUpdateChannel() !== state.updaterChannel) {
         await state.updateCheck.catch(() => null);
       }
@@ -4284,7 +4368,14 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
 
     case 'desktop_download_and_install_update':
       return downloadDesktopUpdateWithProgress({
-        app, autoUpdater, state, assertUpdaterCapability, setTaskbarProgress, emitToAllWindows, mapUpdaterProgressEvent,
+        app,
+        autoUpdater,
+        state,
+        assertUpdaterCapability,
+        setTaskbarProgress,
+        emitToAllWindows,
+        mapUpdaterProgressEvent,
+        downloadCustomSmbUpdate: downloadPendingCustomSmbUpdate,
       });
 
     case 'desktop_get_idle_update':

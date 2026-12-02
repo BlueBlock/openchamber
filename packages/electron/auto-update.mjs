@@ -99,6 +99,7 @@ export const startBackgroundDesktopUpdateDownload = ({
   log,
   readAutoUpdateEnabled: isEnabled,
   isLinuxPackageInstall,
+  downloadCustomSmbUpdate,
   platform = process.platform,
 }) => {
   if (!isAutoUpdateSupported({ app, isLinuxPackageInstall, platform })) return null;
@@ -110,7 +111,7 @@ export const startBackgroundDesktopUpdateDownload = ({
       state.updateDownloadPromise.finally(() => {
         state.backgroundDownloadRecheckQueued = false;
         void startBackgroundDesktopUpdateDownload({
-          app, autoUpdater, state, log, readAutoUpdateEnabled: isEnabled, isLinuxPackageInstall, platform,
+          app, autoUpdater, state, log, readAutoUpdateEnabled: isEnabled, isLinuxPackageInstall, downloadCustomSmbUpdate, platform,
         });
       });
     }
@@ -119,7 +120,10 @@ export const startBackgroundDesktopUpdateDownload = ({
 
   const targetVersion = state.pendingUpdate.version;
   log.info(`[electron] starting background update download version=${targetVersion}`);
-  return downloadPendingDesktopUpdate({ autoUpdater, state }).catch((error) => {
+  const downloadPromise = state.pendingUpdate.customSmb && typeof downloadCustomSmbUpdate === 'function'
+    ? Promise.resolve(downloadCustomSmbUpdate())
+    : downloadPendingDesktopUpdate({ autoUpdater, state });
+  return downloadPromise.catch((error) => {
     if (state.updaterSource === 'mirror') state.updaterMirrorFailedAt = Date.now();
     log.warn('[electron] background update download failed', error instanceof Error ? error.message : String(error));
   });
@@ -132,6 +136,7 @@ export const tryInstallUpdateOnQuit = ({
   log,
   readAutoUpdateEnabled: isEnabled,
   isLinuxPackageInstall,
+  installCustomSmbUpdate,
   onFallbackExit,
   platform = process.platform,
   fallbackMs = QUIT_INSTALL_FALLBACK_MS,
@@ -139,6 +144,20 @@ export const tryInstallUpdateOnQuit = ({
   if (!isAutoUpdateSupported({ app, isLinuxPackageInstall, platform })) return false;
   if (!isEnabled()) return false;
   if (!state.pendingUpdate?.downloaded) return false;
+
+  if (state.pendingUpdate.customSmb && typeof installCustomSmbUpdate === 'function') {
+    try {
+      state.installingUpdate = true;
+      log.info(`[electron] installing downloaded custom SMB update on quit version=${state.pendingUpdate.version}`);
+      installCustomSmbUpdate(state.pendingUpdate);
+      onFallbackExit?.();
+      return true;
+    } catch (error) {
+      state.installingUpdate = false;
+      log.error('[electron] failed to install downloaded custom SMB update on quit', error);
+      return false;
+    }
+  }
 
   let finished = false;
   let timer;
@@ -179,9 +198,19 @@ export const downloadDesktopUpdateWithProgress = async ({
   setTaskbarProgress,
   emitToAllWindows,
   mapUpdaterProgressEvent,
+  downloadCustomSmbUpdate,
 }) => {
   assertUpdaterCapability({ packaged: app.isPackaged });
   if (!state.pendingUpdate) throw new Error('No pending update');
+  if (state.pendingUpdate.customSmb && typeof downloadCustomSmbUpdate === 'function') {
+    setTaskbarProgress(0.01);
+    try {
+      await downloadCustomSmbUpdate();
+      return null;
+    } finally {
+      setTaskbarProgress(-1);
+    }
+  }
   setTaskbarProgress(0.01);
   emitToAllWindows('openchamber:update-progress', mapUpdaterProgressEvent({
     event: 'Started',
