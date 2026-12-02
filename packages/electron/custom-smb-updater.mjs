@@ -8,6 +8,7 @@ const CUSTOM_UPDATER_CONFIG_FILE = 'custom-updater.json';
 const CUSTOM_INSTALLER_FILENAME = 'openchamber-custom-setup.exe';
 const CUSTOM_STAMP_FILENAME = 'version.txt';
 const LOCAL_STAMP_FILENAME = 'custom-build.txt';
+const STAGED_FILE_RE = /^openchamber-custom-(?:setup|stamp)-[a-z0-9_-]+\.(?:exe|txt)$/i;
 const PROGRESS_THROTTLE_MS = 100;
 
 export const parseStampText = (text) => {
@@ -40,6 +41,8 @@ export const resolveCustomSmbUpdaterConfig = ({
     return {
       productName: 'OpenChamber Custom',
       sharePaths: [envShare],
+      built: '',
+      version: '',
     };
   }
   if (platform !== 'win32' || typeof resourcesPath !== 'string' || !resourcesPath.trim()) {
@@ -65,7 +68,9 @@ export const resolveCustomSmbUpdaterConfig = ({
     const productName = typeof parsed.productName === 'string' && parsed.productName.trim()
       ? parsed.productName.trim()
       : 'OpenChamber Custom';
-    return { productName, sharePaths };
+    const built = typeof parsed.built === 'string' ? parsed.built.trim() : '';
+    const version = typeof parsed.version === 'string' ? parsed.version.trim() : '';
+    return { productName, sharePaths, built, version };
   } catch {
     return null;
   }
@@ -99,6 +104,15 @@ const isSameCustomBuild = (shareStamp, localStamp) => {
     );
   }
   return false;
+};
+
+const syncLocalStampBestEffort = async ({ localStampPath, localText, shareStampText, fsp }) => {
+  if (!localStampPath || !shareStampText || localText === shareStampText) return;
+  try {
+    await fsp.mkdir(path.dirname(localStampPath), { recursive: true });
+    await fsp.writeFile(localStampPath, shareStampText, 'utf8');
+  } catch {
+  }
 };
 
 export const checkForCustomSmbUpdate = async ({
@@ -137,18 +151,32 @@ export const checkForCustomSmbUpdate = async ({
   const shareStampText = await fsp.readFile(versionFilePath, 'utf8');
   const shareStamp = parseStampText(shareStampText);
 
+  let localText = null;
   let localStamp = {};
   try {
-    const localText = await fsp.readFile(localStampPath, 'utf8');
+    localText = await fsp.readFile(localStampPath, 'utf8');
     localStamp = parseStampText(localText);
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
   }
 
-  const available = !isSameCustomBuild(shareStamp, localStamp);
-  const installedVersionLabel = (localStamp.built || localStamp.sha256)
-    ? formatCustomBuildVersion(localStamp, currentVersion)
-    : currentVersion;
+  const embeddedBuilt = typeof config?.built === 'string' ? config.built.trim() : '';
+  const embeddedVersion = typeof config?.version === 'string' ? config.version.trim() : '';
+
+  const isSame = embeddedBuilt
+    ? (shareStamp.built ? shareStamp.built === embeddedBuilt : isSameCustomBuild(shareStamp, localStamp))
+    : isSameCustomBuild(shareStamp, localStamp);
+
+  if (isSame && embeddedBuilt) {
+    await syncLocalStampBestEffort({ localStampPath, localText, shareStampText, fsp });
+  }
+
+  const available = !isSame;
+  const installedVersionLabel = embeddedBuilt
+    ? formatCustomBuildVersion({ version: embeddedVersion || currentVersion, built: embeddedBuilt }, currentVersion)
+    : ((localStamp.built || localStamp.sha256)
+        ? formatCustomBuildVersion(localStamp, currentVersion)
+        : currentVersion);
   const nextVersion = available
     ? formatCustomBuildVersion(shareStamp, currentVersion)
     : installedVersionLabel;
@@ -275,7 +303,6 @@ export const stageCustomSmbUpdate = async ({
     const total = Number(stat.size || 0);
     const tag = pendingUpdate.sha256 ? pendingUpdate.sha256.slice(0, 8) : String(Date.now());
     const stagedSetupPath = path.join(tempDir, `openchamber-custom-setup-${tag}.exe`);
-    const stagedStampPath = path.join(tempDir, `openchamber-custom-stamp-${tag}.txt`);
 
     onProgress?.({
       event: 'Started',
@@ -296,12 +323,10 @@ export const stageCustomSmbUpdate = async ({
     }
 
     await fsModule.promises.rm(`${stagedSetupPath}:Zone.Identifier`, { force: true }).catch(() => {});
-    await fsModule.promises.writeFile(stagedStampPath, pendingUpdate.stampContent || '', 'utf8');
 
     if (state.pendingUpdate === pendingUpdate) {
       pendingUpdate.downloaded = true;
       pendingUpdate.stagedSetupPath = stagedSetupPath;
-      pendingUpdate.stagedStampPath = stagedStampPath;
     }
 
     onProgress?.({
@@ -320,52 +345,20 @@ export const stageCustomSmbUpdate = async ({
   }
 };
 
-const escapePowerShellSingleQuoted = (value) => String(value ?? '').replace(/'/g, "''");
-
-export const buildCustomSmbInstallScript = ({
-  currentPid,
-  stagedSetupPath,
-  stagedStampPath,
-  localStampPath,
+export const buildCustomSmbInstallerArgs = ({
   silent = false,
-}) => {
-  const escapedSetup = escapePowerShellSingleQuoted(stagedSetupPath);
-  const escapedStagedStamp = escapePowerShellSingleQuoted(stagedStampPath || '');
-  const escapedLocalStamp = escapePowerShellSingleQuoted(localStampPath || '');
-  const pid = Number(currentPid);
-  const argClause = silent ? " -ArgumentList '/S'" : '';
-
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    ...(Number.isInteger(pid) && pid > 0
-      ? [
-          'for ($i = 0; $i -lt 120; $i++) {',
-          `  if (-not (Get-Process -Id ${pid} -ErrorAction SilentlyContinue)) { break }`,
-          '  Start-Sleep -Milliseconds 250',
-          '}',
-        ]
-      : []),
-    'try {',
-    `  Unblock-File -LiteralPath '${escapedSetup}' -ErrorAction SilentlyContinue`,
-    `  $proc = Start-Process -FilePath '${escapedSetup}'${argClause} -Wait -PassThru`,
-    `  if ($proc.ExitCode -eq 0 -and '${escapedStagedStamp}' -and '${escapedLocalStamp}' -and (Test-Path -LiteralPath '${escapedStagedStamp}')) {`,
-    `    $stampDir = Split-Path -Parent '${escapedLocalStamp}'`,
-    '    if ($stampDir -and -not (Test-Path -LiteralPath $stampDir)) { New-Item -ItemType Directory -Force -Path $stampDir | Out-Null }',
-    `    Copy-Item -LiteralPath '${escapedStagedStamp}' -Destination '${escapedLocalStamp}' -Force`,
-    '  }',
-    '} finally {',
-    `  Remove-Item -LiteralPath '${escapedSetup}' -Force -ErrorAction SilentlyContinue`,
-    ...(escapedStagedStamp
-      ? [`  Remove-Item -LiteralPath '${escapedStagedStamp}' -Force -ErrorAction SilentlyContinue`]
-      : []),
-    '}',
-  ].join('\n');
+  forceRunAfter = !silent,
+} = {}) => {
+  const args = ['--updated'];
+  if (silent) args.push('/S');
+  if (forceRunAfter) args.push('--force-run');
+  return args;
 };
 
-export const launchCustomSmbInstaller = ({
+export const launchCustomSmbInstaller = async ({
   pendingUpdate,
-  currentPid = process.pid,
   silent = false,
+  forceRunAfter = !silent,
   spawn = childProcess.spawn,
   env = process.env,
   existsSync = fs.existsSync,
@@ -376,33 +369,57 @@ export const launchCustomSmbInstaller = ({
     throw new Error('Staged custom update installer is missing');
   }
 
-  const script = buildCustomSmbInstallScript({
-    currentPid,
-    stagedSetupPath,
-    stagedStampPath: pendingUpdate.stagedStampPath || '',
-    localStampPath: pendingUpdate.localStampPath || resolveLocalCustomBuildStampPath(),
-    silent,
-  });
-  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const args = buildCustomSmbInstallerArgs({ silent, forceRunAfter });
   const childEnv = { ...env };
   delete childEnv.ELECTRON_RUN_AS_NODE;
 
-  const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
-    {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      env: childEnv,
-    },
-  );
-  child.unref?.();
+  const child = spawn(stagedSetupPath, args, {
+    detached: true,
+    stdio: 'ignore',
+    env: childEnv,
+  });
 
-  log?.info?.('[electron] launched custom SMB installer helper', {
+  if (typeof child?.once === 'function') {
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const onSpawn = () => {
+        if (settled) return;
+        settled = true;
+        child.removeListener?.('error', onError);
+        resolve();
+      };
+      const onError = (error) => {
+        if (settled) return;
+        settled = true;
+        child.removeListener?.('spawn', onSpawn);
+        reject(error);
+      };
+      child.once('spawn', onSpawn);
+      child.once('error', onError);
+    });
+  }
+
+  child?.unref?.();
+
+  log?.info?.('[electron] launched custom SMB installer', {
     pid: child?.pid ?? null,
-    silent,
+    args,
     version: pendingUpdate.version,
   });
   return true;
+};
+
+export const cleanupStagedCustomSmbInstallers = async ({
+  tempDir = os.tmpdir(),
+  fsp = fs.promises,
+} = {}) => {
+  try {
+    const entries = await fsp.readdir(tempDir);
+    await Promise.all(
+      entries
+        .filter((name) => STAGED_FILE_RE.test(name))
+        .map((name) => fsp.rm(path.join(tempDir, name), { force: true }).catch(() => {})),
+    );
+  } catch {
+  }
 };

@@ -149,8 +149,22 @@ export const tryInstallUpdateOnQuit = ({
     try {
       state.installingUpdate = true;
       log.info(`[electron] installing downloaded custom SMB update on quit version=${state.pendingUpdate.version}`);
-      installCustomSmbUpdate(state.pendingUpdate);
-      onFallbackExit?.();
+      const pending = state.pendingUpdate;
+      const launched = installCustomSmbUpdate(pending);
+      if (launched && typeof launched.then === 'function') {
+        void launched.then(
+          () => {
+            onFallbackExit?.();
+          },
+          (error) => {
+            state.installingUpdate = false;
+            log.error('[electron] failed to install downloaded custom SMB update on quit', error);
+            onFallbackExit?.();
+          },
+        );
+      } else {
+        onFallbackExit?.();
+      }
       return true;
     } catch (error) {
       state.installingUpdate = false;

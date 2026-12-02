@@ -117,6 +117,7 @@ import { installLinuxPackage } from './linux-package-install.mjs';
 import { checkForDesktopUpdate, markDesktopUpdateDownloaded } from './updater-check.mjs';
 import {
   checkForCustomSmbUpdate,
+  cleanupStagedCustomSmbInstallers,
   launchCustomSmbInstaller,
   resolveCustomSmbUpdaterConfig,
   stageCustomSmbUpdate,
@@ -527,7 +528,7 @@ const performConfirmedQuit = async ({ relaunch = false, installOnQuit = true } =
   } finally {
     if (installAfterQuit && !systemShutdown.isActive() && tryInstallUpdateOnQuit({
       app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall,
-      installCustomSmbUpdate: (pending) => launchCustomSmbInstaller({ pendingUpdate: pending, currentPid: process.pid, silent: true, log }),
+      installCustomSmbUpdate: (pending) => launchCustomSmbInstaller({ pendingUpdate: pending, silent: true, forceRunAfter: false, log }),
       onFallbackExit: () => app.exit(0),
     })) {
       return;
@@ -3044,7 +3045,11 @@ const applyUpdaterChannel = (channel, source = pickUpdaterSource({ mirrorFailedA
 const setupAutoUpdater = () => {
   if (!app.isPackaged) return;
   if (CUSTOM_SMB_UPDATER_CONFIG) {
-    log.info('[electron] custom SMB updater configured', { sharePaths: CUSTOM_SMB_UPDATER_CONFIG.sharePaths });
+    log.info('[electron] custom SMB updater configured', {
+      sharePaths: CUSTOM_SMB_UPDATER_CONFIG.sharePaths,
+      built: CUSTOM_SMB_UPDATER_CONFIG.built || null,
+    });
+    void cleanupStagedCustomSmbInstallers();
     return;
   }
   enableMacosDirectContentsUpdates({ app, systemPreferences });
@@ -3113,7 +3118,7 @@ const installDownloadedUpdate = () => {
     installLinuxPackage,
     readLinuxPackageType,
     performConfirmedQuit,
-    installCustomSmbUpdate: (pending) => launchCustomSmbInstaller({ pendingUpdate: pending, currentPid: process.pid, silent: false, log }),
+    installCustomSmbUpdate: (pending) => launchCustomSmbInstaller({ pendingUpdate: pending, silent: false, forceRunAfter: true, log }),
   });
 };
 
