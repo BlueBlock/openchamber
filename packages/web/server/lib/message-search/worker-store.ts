@@ -309,6 +309,8 @@ export const createIdleClosingStore = async (
     search: (...args) => withStore((store) => store.search(...args)),
     searchSessions: (...args) => withStore((store) => store.searchSessions(...args)),
     optimizeFts: () => withStore((store) => store.optimizeFts()),
+    stats: () => withStore((store) => store.stats()),
+    compact: (...args) => withStore((store) => store.compact(...args)),
     close: async (...args) => {
       closed = true;
       cancelIdle();
