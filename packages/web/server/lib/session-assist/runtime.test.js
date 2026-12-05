@@ -782,7 +782,7 @@ describe('session assist runtime', () => {
         const log = createSuggestionLog({
           filePath: logPath,
           maxEntries: 3,
-          maxBytes: 400,
+          maxBytes: 480,
           now: () => new Date('2026-12-05T10:00:00.000Z'),
         });
 
@@ -837,7 +837,7 @@ describe('session assist runtime', () => {
         });
 
         const raw = await fsPromises.readFile(logPath, 'utf8');
-        expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(400);
+        expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(480);
         lines = raw.trim().split('\n').map((line) => JSON.parse(line));
         expect(lines.length).toBeLessThanOrEqual(3);
         expect(lines[0].forMessageID).not.toBe('msg_1');
@@ -867,6 +867,85 @@ describe('session assist runtime', () => {
         finalSuggestion: '',
         outcome: 'empty',
       })).resolves.toBeUndefined();
+
+      await expect(log.recordOutcome({
+        sessionId: 'ses_1',
+        forMessageID: 'msg_1',
+        suggestion: 'Run tests',
+        outcome: 'dismissed',
+      })).resolves.toBeUndefined();
+    });
+
+    it('appends outcome entries into the same bounded JSONL file and omits sentText for accepted/dismissed', async () => {
+      vi.useRealTimers();
+      const tempDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'session-assist-outcome-'));
+      try {
+        const logPath = path.join(tempDir, 'logs', 'session-assist-suggestions.jsonl');
+        const log = createSuggestionLog({
+          filePath: logPath,
+          maxEntries: 10,
+          maxBytes: 16 * 1024,
+          now: () => new Date('2026-12-05T12:00:00.000Z'),
+        });
+
+        await log.record({
+          sessionId: 'ses_1',
+          forMessageID: 'msg_1',
+          model: 'p/m',
+          assistantTail: 'Done.',
+          rawSuggestion: 'Run tests',
+          finalSuggestion: 'Run tests',
+          outcome: 'persisted',
+        });
+        await log.recordOutcome({
+          sessionId: 'ses_1',
+          forMessageID: 'msg_1',
+          suggestion: 'Run tests',
+          outcome: 'accepted',
+          sentText: 'should be omitted',
+        });
+        await log.recordOutcome({
+          sessionId: 'ses_1',
+          forMessageID: 'msg_2',
+          suggestion: 'Run tests',
+          outcome: 'dismissed',
+          sentText: 'should be omitted',
+        });
+        await log.recordOutcome({
+          sessionId: 'ses_1',
+          forMessageID: 'msg_3',
+          suggestion: 'Run tests',
+          outcome: 'accepted_edited',
+          sentText: `${'a'.repeat(300)}`,
+        });
+
+        const entries = (await fsPromises.readFile(logPath, 'utf8'))
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line));
+
+        expect(entries).toHaveLength(4);
+        expect(entries[0]).toMatchObject({ kind: 'generation', outcome: 'persisted' });
+        expect(entries[1]).toEqual({
+          kind: 'outcome',
+          ts: '2026-12-05T12:00:00.000Z',
+          sessionId: 'ses_1',
+          forMessageID: 'msg_1',
+          suggestion: 'Run tests',
+          outcome: 'accepted',
+        });
+        expect('sentText' in entries[1]).toBe(false);
+        expect('sentText' in entries[2]).toBe(false);
+        expect(entries[3]).toMatchObject({
+          kind: 'outcome',
+          sessionId: 'ses_1',
+          forMessageID: 'msg_3',
+          outcome: 'accepted_edited',
+        });
+        expect(entries[3].sentText.length).toBe(240);
+      } finally {
+        await fsPromises.rm(tempDir, { recursive: true, force: true });
+      }
     });
   });
 
@@ -1090,6 +1169,123 @@ describe('session assist runtime', () => {
       await Promise.resolve();
 
       expect(persistSessionAssist).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('session todos integration', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const stubChat = () => vi.stubGlobal('fetch', vi.fn(async (input) => {
+      const url = new URL(String(input));
+      const records = [
+        { id: 'msg_idle', type: 'idle', outcome: 'succeeded' },
+        { id: 'msg_a', type: 'assistant', content: [{ type: 'text', text: 'Paused after step 1.' }], finish: 'stop', time: { completed: 2 }, model: { providerID: 'p', id: 'm' } },
+        { id: 'msg_u', type: 'user', text: 'Work through the checklist.' },
+      ];
+      let body;
+      if (url.pathname === '/api/session/ses_1') body = { data: { id: 'ses_1', location: { directory: '/repo' } } };
+      else if (url.pathname === '/api/session/ses_1/message') body = { data: records.slice(0, Number(url.searchParams.get('limit'))), cursor: {} };
+      else throw new Error(`unexpected ${url.pathname}`);
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    it('includes current session todos in suggestion prompts and skips reading for recap-only runs', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      stubChat();
+      const persistSessionAssist = vi.fn(async () => undefined);
+      const readSessionTodos = vi.fn(() => [
+        { content: 'Finish wiring handler', status: 'in_progress' },
+        { content: 'Run tests', status: 'pending' },
+      ]);
+      const generateSmallModelText = vi.fn(async () => ({ text: '{"suggestion":"Continue wiring the handler."}' }));
+
+      const suggestionRuntime = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        readSessionTodos,
+        evaluateTurn: async () => ({ recap: false, suggestion: true }),
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText,
+        }),
+      });
+
+      suggestionRuntime.runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await suggestionRuntime.finished();
+
+      expect(readSessionTodos).toHaveBeenCalledWith('ses_1', '/repo');
+      expect(generateSmallModelText.mock.calls[0][0].prompt).toContain('Current session todo list (1 in progress, 1 pending):');
+      expect(generateSmallModelText.mock.calls[0][0].prompt).toContain('- [in progress] Finish wiring handler');
+
+      readSessionTodos.mockClear();
+      generateSmallModelText.mockClear();
+
+      const recapRuntime = makeRuntime({
+        quietMs: 0,
+        suggestionQuietMs: 60_000,
+        persistSessionAssist,
+        readSessionTodos,
+        getTargets: () => ({ recap: true, suggestion: false }),
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText: async () => ({ text: '{"recap":"Completed step 1."}' }),
+        }),
+      });
+
+      recapRuntime.runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await recapRuntime.finished();
+
+      expect(readSessionTodos).not.toHaveBeenCalled();
+    });
+
+    it('degrades gracefully when readSessionTodos returns null or throws', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      stubChat();
+      const persistSessionAssist = vi.fn(async () => undefined);
+      const generateSmallModelText = vi.fn(async () => ({ text: '{"suggestion":"Run tests"}' }));
+
+      const nullRuntime = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        readSessionTodos: () => null,
+        evaluateTurn: async () => ({ recap: false, suggestion: true }),
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText,
+        }),
+      });
+
+      nullRuntime.runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await nullRuntime.finished();
+      expect(persistSessionAssist).toHaveBeenCalledTimes(1);
+      expect(generateSmallModelText.mock.calls[0][0].prompt).not.toContain('Current session todo list');
+
+      const throwingRuntime = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        readSessionTodos: async () => { throw new Error('todo store unavailable'); },
+        evaluateTurn: async () => ({ recap: false, suggestion: true }),
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText,
+        }),
+      });
+
+      throwingRuntime.runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await throwingRuntime.finished();
+      expect(persistSessionAssist).toHaveBeenCalledTimes(2);
+      expect(persistSessionAssist.mock.calls[1][2]).toMatchObject({ suggestion: 'Run tests' });
     });
   });
 });

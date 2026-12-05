@@ -1088,6 +1088,7 @@ const sessionAssistRuntime = createSessionAssistRuntime({
     properties: { sessionID: sessionId, directory: directory || null, pending },
   }),
   recordSuggestionLog: sessionAssistSuggestionLog.record,
+  readSessionTodos: (sessionID, directory) => sessionTodosRuntime.peek(sessionID, directory),
 });
 
 const sessionGoalRuntime = createSessionGoalRuntime({
@@ -2773,6 +2774,7 @@ async function main(options: WebUiServerOptions = {}) {
     sessionWarmingRuntime,
     sessionTodosRuntime,
     usageHistoryRuntime,
+    recordSessionAssistOutcome: sessionAssistSuggestionLog.recordOutcome,
     scheduledWorktreeBridge,
     crypto,
     fs,

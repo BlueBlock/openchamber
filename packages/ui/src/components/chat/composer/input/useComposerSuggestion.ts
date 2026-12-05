@@ -10,6 +10,8 @@ import type { useComposerSendAvailability } from './useComposerSendAvailability'
 import type { useComposerSessionScope } from './useComposerSessionScope';
 import React from 'react';
 import { dismissSessionSuggestion, useSessionAssistSuggestion } from '@/hooks/useSessionAssist';
+import { useSessionAssistOutcomeSync } from '@/hooks/useSessionAssistOutcomeSync';
+import { sessionAssistOutcomeTracker, type SuggestionOutcomeTracker } from '@/lib/sessionAssistOutcome';
 import { useComposerTextValue } from '../../composer/state/composerText';
 
 type Dependencies = {
@@ -23,11 +25,12 @@ type Dependencies = {
     mobileShell: Pick<ReturnType<typeof useComposerMobileShell>, 'mobileComposerExpanded' | 'mobileShell'>;
     editorState: Pick<ReturnType<typeof useComposerEditorState>, 'composerRef'>;
     draftText: Pick<ReturnType<typeof useComposerDraftText>, 'setMessage' | 'composerText'>;
+    outcomeTracker?: SuggestionOutcomeTracker;
 };
 
 export function useComposerSuggestion({
     sessionScope, sendAvailability, queueState, autocompleteState, controls, dictation,
-    preferences, mobileShell: mobile, editorState, draftText,
+    preferences, mobileShell: mobile, editorState, draftText, outcomeTracker = sessionAssistOutcomeTracker,
 }: Dependencies) {
     const {
         currentSessionId, currentSessionDirectoryForSync, currentDirectory, newSessionDraftOpen,
@@ -71,7 +74,12 @@ export function useComposerSuggestion({
     const activeSuggestion = eligible && dismissedKey !== currentKey ? suggestion : null;
     const inlineSuggestion = !isMobile ? activeSuggestion : null;
 
+    useSessionAssistOutcomeSync(outcomeTracker, currentSessionId, forMessageID, activeSuggestion);
+
     const applyAssistSuggestion = React.useCallback((text: string) => {
+        if (currentSessionId && forMessageID) {
+            outcomeTracker.markAcceptedInDraft(currentSessionId, forMessageID, text);
+        }
         if (composerRef.current && (!isMobile || mobileComposerExpanded)) {
             const current = composerRef.current.getValue();
             composerRef.current.replaceRange(0, current.length, text, text.length, text.length);
@@ -83,15 +91,18 @@ export function useComposerSuggestion({
             mobileShell.expand();
             composerRef.current?.setSelection(text.length, text.length);
         }
-    }, [composerRef, isMobile, mobileComposerExpanded, mobileShell, setMessage]);
+    }, [composerRef, currentSessionId, forMessageID, isMobile, mobileComposerExpanded, mobileShell, outcomeTracker, setMessage]);
 
     const dismissAssistSuggestion = React.useCallback(() => {
         if (!currentSessionId || !currentKey) return;
+        if (forMessageID && suggestion) {
+            outcomeTracker.markDismissed(currentSessionId, forMessageID, suggestion);
+        }
         setDismissedKey(currentKey);
         void dismissSessionSuggestion(currentSessionId, suggestionDirectory).catch((error) => {
             console.warn('Failed to dismiss suggestion:', error);
         });
-    }, [currentKey, currentSessionId, suggestionDirectory]);
+    }, [currentKey, currentSessionId, forMessageID, outcomeTracker, suggestion, suggestionDirectory]);
 
     return {
         activeSuggestion,

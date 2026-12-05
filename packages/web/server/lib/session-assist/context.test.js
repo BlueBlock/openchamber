@@ -409,11 +409,13 @@ describe('session assist context', () => {
     expect(suggestionOnly).toContain('loose threads');
     expect(suggestionOnly).toContain('Bias closing turns toward ""');
     expect(suggestionOnly).toContain('Never suggest mutating or destructive actions');
+    expect(suggestionOnly).toContain('current session todo list');
 
     const recapOnly = buildAssistSystemPrompt({ recap: true, suggestion: false });
     expect(recapOnly).toContain('"recap"');
     expect(recapOnly).not.toContain('"suggestion"');
     expect(recapOnly).not.toContain('loose threads');
+    expect(recapOnly).not.toContain('current session todo list');
   });
 
   it('sanitizes wrappers and rejects assistant role inversions without dropping valid user prompts', () => {
@@ -443,5 +445,53 @@ describe('session assist context', () => {
     ]) {
       expect(sanitizeSuggestion(valid)).toBe(valid);
     }
+  });
+
+  it('omits todo block when absent or recap-only and summarizes completed checklists', async () => {
+    const context = await load(async () => page([
+      user('u1', 'Finish the task'),
+      assistant('a1', 'Committed and verified everything.'),
+    ]));
+
+    expect(buildAssistPrompt(context.turns, { recap: false, suggestion: true }, 16_000).text).not.toContain('Current session todo list');
+    expect(buildAssistPrompt(context.turns, { recap: false, suggestion: true }, 16_000, null).text).not.toContain('Current session todo list');
+    expect(buildAssistPrompt(context.turns, { recap: false, suggestion: true }, 16_000, []).text).not.toContain('Current session todo list');
+
+    const completedTodos = [
+      { content: 'Implement change', status: 'completed' },
+      { content: 'Run tests', status: 'completed' },
+    ];
+    expect(buildAssistPrompt(context.turns, { recap: true, suggestion: false }, 16_000, completedTodos).text).not.toContain('Current session todo list');
+
+    const withCompleted = buildAssistPrompt(context.turns, { recap: false, suggestion: true }, 16_000, completedTodos);
+    expect(withCompleted.text).toContain('Current session todo list (all 2 todos completed):');
+    expect(withCompleted.text).toContain('- [completed] Implement change');
+    const todosIdx = withCompleted.text.indexOf('Current session todo list');
+    const endIdx = withCompleted.text.indexOf('--- End of conversation evidence ---');
+    expect(todosIdx).toBeGreaterThan(-1);
+    expect(endIdx).toBeGreaterThan(todosIdx);
+  });
+
+  it('prioritizes unfinished todos ahead of completed items and respects tight charBudget', async () => {
+    const context = await load(async () => page([
+      user('u1', 'Work through the plan'),
+      assistant('a1', 'Finished step one.'),
+    ]));
+    const longText = 'Very long todo item description '.repeat(6).trim();
+    const todos = [
+      { content: `Done step A ${longText}`, status: 'completed' },
+      { content: `Done step B ${longText}`, status: 'completed' },
+      { content: 'Active investigation step', status: 'in_progress' },
+      { content: `Queued verification step ${longText}`, status: 'pending' },
+      { content: 'Extra pending 1', status: 'pending' },
+      { content: 'Extra pending 2', status: 'pending' },
+    ];
+
+    const built = buildAssistPrompt(context.turns, { recap: false, suggestion: true }, 1_200, todos);
+    expect(built).not.toBeNull();
+    expect(built.text.length).toBeLessThanOrEqual(1_200);
+    expect(built.text).toContain('Current session todo list (1 in progress, 3 pending, 2 completed):');
+    expect(built.text).toContain('- [in progress] Active investigation step');
+    expect(built.text).not.toContain('Done step A');
   });
 });

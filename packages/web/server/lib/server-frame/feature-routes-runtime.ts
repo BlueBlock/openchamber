@@ -9,6 +9,7 @@ import { registerSessionGoalRoutes } from '../session-goal/routes.js';
 import { registerSessionWarmingRoutes } from '../session-warming/routes.js';
 import { registerSessionTodosRoutes } from '../session-todos/routes.js';
 import { registerUsageHistoryRoutes } from '../usage-history/routes.js';
+import { registerSessionAssistRoutes } from '../session-assist/routes.js';
 import { setWarmingDuration, setWarmingEnabled } from '../opencode/websearch-config.js';
 import { registerSourceControlRoutes } from '../source-control/routes.js';
 import { registerLinearRoutes } from '../linear/routes.js';
@@ -185,6 +186,7 @@ type RouteDependencies =
     sessionWarmingRuntime: Parameters<typeof registerSessionWarmingRoutes>[1]['sessionWarmingRuntime'];
     sessionTodosRuntime: Parameters<typeof registerSessionTodosRoutes>[1]['sessionTodosRuntime'];
     usageHistoryRuntime: Parameters<typeof registerUsageHistoryRoutes>[1]['usageHistoryRuntime'];
+    recordSessionAssistOutcome?: Parameters<typeof registerSessionAssistRoutes>[1]['recordOutcome'];
     onExtensionSessionEventsChanged?: () => void | Promise<void>;
     onExtensionWaitsChanged?: () => void | Promise<void>;
     extensionNotificationChannels?: ReturnType<typeof createExtensionNotificationChannels> | null; guestNotifier?: GuestOptions['guestNotifier'];
@@ -949,6 +951,9 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
     });
     registerSessionTodosRoutes(app, { sessionTodosRuntime });
     registerUsageHistoryRoutes(app, { usageHistoryRuntime });
+    if (routeDependencies.recordSessionAssistOutcome) {
+      registerSessionAssistRoutes(app, { recordOutcome: routeDependencies.recordSessionAssistOutcome });
+    }
     registerSessionWarmingRoutes(app, {
       sessionWarmingRuntime,
       setGlobalWarming: setWarmingEnabled,

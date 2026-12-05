@@ -43,6 +43,7 @@
     "lint:server": "node scripts/check-server-types.mjs --lint",
     "smoke:server-build": "node scripts/smoke-server-build.mjs",
     "check:packed-install": "node scripts/check-packed-install.mjs",
+    "session-assist:review": "bun server/lib/session-assist/review-summary.ts",
     "test": "vitest run && node --test opencode-server/*.test.mjs",
     "start": "bun bin/cli.js serve"
   },

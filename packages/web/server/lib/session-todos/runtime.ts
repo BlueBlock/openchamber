@@ -502,6 +502,14 @@ export const createSessionTodosRuntime = ({
     return { revision, state: 'ready', todos: records.get(sessionId)?.todos ?? [] };
   };
 
+  const peek = (sessionId: string, directory: string): readonly SessionTodo[] | null => {
+    if (isSpaceDirectory(directory)) return null;
+    const record = records.get(sessionId);
+    if (!record || !record.verified) return null;
+    if (directory && record.directory && record.directory !== directory) return null;
+    return record.todos;
+  };
+
   const start = async () => {
     await load();
     unsubscribers.push(globalEventHub.subscribeEvent((event) => processPayload(event?.payload)));
@@ -521,5 +529,5 @@ export const createSessionTodosRuntime = ({
     await writeChain;
   };
 
-  return { start, stop, read, processPayload, onConnected };
+  return { start, stop, read, peek, processPayload, onConnected };
 };

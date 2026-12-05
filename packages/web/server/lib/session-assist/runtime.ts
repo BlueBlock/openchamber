@@ -10,6 +10,7 @@ import { buildAssistPrompt, buildAssistSystemPrompt, sanitizeSuggestion } from '
 import type { AssistTargets } from './contracts.js';
 import { formatAssistantTail } from './suggestion-log.js';
 import type { SuggestionLogEntry, SuggestionLogOutcome } from './suggestion-log.js';
+import type { SessionTodo } from '../session-todos/runtime.js';
 import type { createSessionLineage } from '../session-lineage.js';
 import type { TurnEndInput, TurnNotificationTargets, TurnNotificationVerdict } from '../session-work/runtime.js';
 import { fittingChars } from '../small-model/input-budget.js';
@@ -46,6 +47,7 @@ export interface SessionAssistOptions {
   lineage?: Pick<ReturnType<typeof createSessionLineage>, 'remember' | 'isChild'> | null;
   onPendingChange?: (change: { sessionId: string; directory: string | undefined; pending: boolean }) => void;
   recordSuggestionLog?: ((entry: SuggestionLogEntry) => void | Promise<void>) | null;
+  readSessionTodos?: ((sessionId: string, directory: string) => Promise<readonly SessionTodo[] | null> | readonly SessionTodo[] | null) | null;
 }
 
 export interface AssistEvent {
@@ -224,6 +226,7 @@ export const createSessionAssistRuntime = ({
   lineage = null,
   onPendingChange = () => {},
   recordSuggestionLog = null,
+  readSessionTodos = null,
 }: SessionAssistOptions) => {
   const timers = new Map<string, SessionTimers>();
   const gates = new Map<string, { armedAt: number }>();
@@ -339,14 +342,24 @@ export const createSessionAssistRuntime = ({
       reportLocalSkip(preferredProviderID, preferredModelID);
       return;
     }
+    let sessionTodos: readonly SessionTodo[] | null = null;
+    if (targets.suggestion && readSessionTodos) {
+      const todoDirectory = directory || (isString(session.location?.directory) ? session.location.directory : '');
+      try {
+        sessionTodos = await readSessionTodos(sessionId, todoDirectory);
+      } catch {
+        sessionTodos = null;
+      }
+      checkCurrent();
+    }
     const system = buildAssistSystemPrompt(targets);
     const charBudget = described.inputCharBudget - system.length - 512;
     const promptFit = (text: string) => fittingChars({ text, around: system, charBudget, tokenCap: described.inputTokenCap });
-    let prompt = buildAssistPrompt(turns, targets, charBudget);
+    let prompt = buildAssistPrompt(turns, targets, charBudget, sessionTodos);
     if (!prompt) return;
     let fitting = promptFit(prompt.text);
     while (fitting < prompt.text.length) {
-      prompt = buildAssistPrompt(turns, targets, fitting);
+      prompt = buildAssistPrompt(turns, targets, fitting, sessionTodos);
       if (!prompt) return;
       fitting = promptFit(prompt.text);
     }

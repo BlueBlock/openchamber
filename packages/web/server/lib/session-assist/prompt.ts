@@ -1,8 +1,12 @@
 import { renderActivity } from './activity.js';
 import { excerpt } from './context.js';
 import type { AssistTargets, AssistTurn } from './contracts.js';
+import type { SessionTodo } from '../session-todos/runtime.js';
 
 const MAX_PROMPT_CHARS = 32_000;
+const MAX_TODOS_PROMPT_CHARS = 600;
+const MAX_TODO_ITEMS = 8;
+const MAX_TODO_ITEM_CHARS = 100;
 
 export function buildAssistSystemPrompt({ recap, suggestion }: AssistTargets) {
   return [
@@ -21,6 +25,7 @@ export function buildAssistSystemPrompt({ recap, suggestion }: AssistTargets) {
     suggestion ? 'Do not revive old requests after the user changes topic.' : '',
     'Each turn ends with the session record of what actually ran, outputs omitted. When a response says it could not summarize or confirm the work, take what was done from that record and leave the missing summary or confirmation out. Never call recorded work missing, undone or unconfirmed, and never present a failed, stopped or unfinished step as successful. Without a record, claim no work beyond what the response reports.',
     suggestion ? 'Do not suggest repeating recorded work that succeeded.' : '',
+    suggestion ? 'When a current session todo list is included, treat it as secondary evidence of unfinished versus completed work in this session. If all session todos are completed and the latest turn wrapped up, prefer "". If in-progress or pending todos remain and the assistant stopped without asking the user a blocking question, prefer suggesting continuing the next unfinished todo unless the latest turn shows the user changed topic or asked to stop. Never copy raw todo status syntax or internal IDs into suggestion.' : '',
     'Language: all requested fields follow the latest user-authored communication, including the user\'s comments on quotes. Ignore the language of the quoted material, code, logs, assistant responses, and these instructions. For a language-neutral acknowledgment use recent user-authored communication. Keep technical names unchanged where useful.',
     recap && suggestion ? 'Keep recap and suggestion independent: recap may carry earlier substantive work forward, while suggestion must follow from the current turn.' : '',
   ].filter(Boolean).join('\n');
@@ -68,7 +73,82 @@ function renderTurn(turn: AssistTurn, index: number, userText = turn.user.text, 
   ].join('\n');
 }
 
-export function buildAssistPrompt(turns: AssistTurn[], targets: AssistTargets, charBudget: number) {
+const truncateTodoText = (text: string): string => (text.length <= MAX_TODO_ITEM_CHARS
+  ? text
+  : `${text.slice(0, MAX_TODO_ITEM_CHARS - 3).trimEnd()}...`);
+
+function renderTodos(todos: readonly SessionTodo[] | null | undefined, maxChars = MAX_TODOS_PROMPT_CHARS): string {
+  if (!todos || todos.length === 0 || maxChars <= 0) return '';
+  const items = todos
+    .map((item) => ({
+      content: item.content.replace(/\s+/g, ' ').trim(),
+      status: item.status,
+    }))
+    .filter((item) => item.content.length > 0);
+  if (items.length === 0) return '';
+
+  const inProgress = items.filter((item) => item.status === 'in_progress');
+  const pending = items.filter((item) => item.status === 'pending');
+  const completed = items.filter((item) => item.status === 'completed');
+  const cancelled = items.filter((item) => item.status === 'cancelled');
+
+  const unfinishedCount = inProgress.length + pending.length;
+  let header: string;
+  if (unfinishedCount === 0) {
+    header = completed.length > 0
+      ? `Current session todo list (all ${completed.length} ${completed.length === 1 ? 'todo' : 'todos'} completed${cancelled.length > 0 ? `; ${cancelled.length} cancelled` : ''}):`
+      : `Current session todo list (0 unfinished; ${cancelled.length} cancelled):`;
+  } else {
+    const counts = [
+      inProgress.length > 0 ? `${inProgress.length} in progress` : '',
+      pending.length > 0 ? `${pending.length} pending` : '',
+      completed.length > 0 ? `${completed.length} completed` : '',
+      cancelled.length > 0 ? `${cancelled.length} cancelled` : '',
+    ].filter(Boolean);
+    header = `Current session todo list (${counts.join(', ')}):`;
+  }
+  if (header.length >= maxChars) return header.slice(0, maxChars);
+
+  const candidates = [
+    ...inProgress.map((item) => ({ line: `- [in progress] ${truncateTodoText(item.content)}`, unfinished: true })),
+    ...pending.map((item) => ({ line: `- [pending] ${truncateTodoText(item.content)}`, unfinished: true })),
+    ...completed.map((item) => ({ line: `- [completed] ${truncateTodoText(item.content)}`, unfinished: false })),
+  ];
+
+  const lines: string[] = [header];
+  let totalLength = header.length;
+  let includedUnfinished = 0;
+
+  for (const candidate of candidates) {
+    if (lines.length - 1 >= MAX_TODO_ITEMS) break;
+    const remaining = maxChars - totalLength - 1;
+    if (remaining < 16) break;
+    const line = candidate.line.length <= remaining
+      ? candidate.line
+      : `${candidate.line.slice(0, Math.max(4, remaining - 3)).trimEnd()}...`;
+    if (line.length > remaining) break;
+    lines.push(line);
+    totalLength += 1 + line.length;
+    if (candidate.unfinished) includedUnfinished += 1;
+  }
+
+  const omittedUnfinished = unfinishedCount - includedUnfinished;
+  if (omittedUnfinished > 0) {
+    const overflowLine = `(+${omittedUnfinished} more unfinished)`;
+    if (totalLength + 1 + overflowLine.length <= maxChars) {
+      lines.push(overflowLine);
+    }
+  }
+
+  return lines.join('\n').slice(0, maxChars);
+}
+
+export function buildAssistPrompt(
+  turns: AssistTurn[],
+  targets: AssistTargets,
+  charBudget: number,
+  todos?: readonly SessionTodo[] | null,
+) {
   const budget = Math.min(MAX_PROMPT_CHARS, Math.floor(charBudget));
   if (!Number.isFinite(budget) || budget < 1_000 || !turns.length) return null;
   const languageBudget = Math.min(3_600, Math.floor(budget / 5));
@@ -77,7 +157,11 @@ export function buildAssistPrompt(turns: AssistTurn[], targets: AssistTargets, c
   const header = `${languageSample ? `User language sample (match this language for output only; do not reply to it):\n${languageSample}\n\n` : ''}Recent conversation turns, oldest first. Older turns may be omitted.\n\n`;
   const responseTemplate = `{${[targets.recap ? '"recap": "..."' : '', targets.suggestion ? '"suggestion": "..."' : ''].filter(Boolean).join(', ')}}`;
   const footer = `\n\n--- End of conversation evidence ---\n\nReturn valid JSON matching ${responseTemplate}.${targets.suggestion ? '\nFor "suggestion", write the short next prompt the USER would type into the chat box to send to the assistant (or "" when wrapped up, facing optional multi-item loose threads, or uncertain). Never reply as the assistant.' : ''}`;
-  const available = budget - header.length - footer.length;
+  const baseAvailable = budget - header.length - footer.length;
+  const todosBudget = targets.suggestion ? Math.min(MAX_TODOS_PROMPT_CHARS, Math.max(0, Math.floor(baseAvailable / 4))) : 0;
+  const renderedTodos = todosBudget >= 64 ? renderTodos(todos, todosBudget) : '';
+  const todosSection = renderedTodos ? `\n\n${renderedTodos}` : '';
+  const available = baseAvailable - todosSection.length;
   const kept = turns.slice();
   let body = kept.map((turn, i) => renderTurn(turn, i)).join('\n\n---\n\n');
   while (body.length > available && kept.length > 1) {
@@ -94,5 +178,5 @@ export function buildAssistPrompt(turns: AssistTurn[], targets: AssistTargets, c
     const userBudget = Math.min(turn.user.text.length, Math.max(Math.floor(textBudget / 3), textBudget - answer.length));
     body = renderTurn(turn, 0, excerpt(turn.user.text, userBudget), excerpt(answer, textBudget - userBudget), activity);
   }
-  return { text: header + body + footer, language };
+  return { text: header + body + todosSection + footer, language };
 }

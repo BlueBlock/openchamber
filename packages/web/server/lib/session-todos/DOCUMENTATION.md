@@ -10,8 +10,11 @@ for it: the current list is the input of the session's newest completed
 by scanning loaded messages.
 
 The module owns the per-session lists, the state file `session-todos.json` in
-the data dir, the `/api/session-todos/:sessionId` route and the
-`openchamber:session-todos` broadcast. The UI side is
+the data dir, the `/api/session-todos/:sessionId` route, the
+`openchamber:session-todos` broadcast, and a synchronous read-only
+`peek(sessionId, directory)` helper returning the verified in-memory list (or
+`null` when missing, unverified, in an isolated space, or mismatched in
+directory) without triggering network or history reads. The UI side is
 `packages/ui/src/stores/useSessionTodosStore.ts` and
 `packages/ui/src/sync/session-todos-sync.ts`.
 

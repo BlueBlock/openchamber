@@ -15,7 +15,11 @@ unchanged; an empty suggestion is a successful outcome.
   names and outcomes, never outputs.
 - `prompt.ts` owns the generation instructions and total input budget.
 - `suggestion-log.ts` owns the bounded, best-effort JSONL log of suggestion
-  predictions and outcomes under the OpenChamber data directory.
+  predictions and implicit user outcomes under the OpenChamber data directory.
+- `routes.ts` owns the Zod-validated `POST /api/session-assist/outcome` route
+  recording implicit client outcomes into `suggestion-log.ts`.
+- `review-summary.ts` owns offline parsing and summarization of generation and
+  outcome JSONL entries (`bun run --cwd packages/web session-assist:review`).
 - `../small-model/DOCUMENTATION.md` owns provider/auth resolution, generation,
   output limits, and overflow behavior.
 
@@ -165,7 +169,17 @@ model context is small. Page/count bounds are not a network-byte quota.
    LiteLLM, one-api) that forwards to a hosted vendor is indistinguishable from
    a local inference server by hostname alone, and the log line is the only
    thing that tells an operator why an enabled toggle produced nothing (#6173).
-5. Recap describes the substantive work and its current result, including the
+5. When generating a suggestion, `runtime.ts` asks the optional
+   `readSessionTodos` callback for the current session's verified in-memory
+   todos (returning `null` when unavailable or unverified, without triggering
+   network or history scans). When non-empty, `prompt.ts` appends a compact
+   todo block capped at 600 characters and subtracted from the available turn
+   budget, ordering `in_progress` and `pending` items ahead of `completed`
+   items. The prompt treats todos as secondary evidence behind the latest turn:
+   all completed todos bias a wrapped-up turn toward `""`, while remaining
+   unfinished todos bias toward continuing the next step when the assistant
+   stopped without a blocking question.
+6. Recap describes the substantive work and its current result, including the
    work behind a closing commit or acknowledgment. Suggestion generates a
    concise, single-line next message in the user's voice for unfinished
    requested work, an assistant mid-task stop where it announced an action and
@@ -181,17 +195,17 @@ model context is small. Page/count bounds are not a network-byte quota.
    sentinels, and unambiguous assistant-voice role inversions. This is model
    judgment plus deterministic output filtering, not authorization enforcement
    or a guarantee that every generated field is factually correct.
-6. Re-read the latest message and fresh session before writing. A moved tail,
+7. Re-read the latest message and fresh session before writing. A moved tail,
    canceled run, changed endpoint/directory, archive, revert, or failed fresh
    read discards the result. Never merge from the old pre-generation metadata.
-7. Re-check settings, clamp the enabled fields, and merge into fresh metadata
+8. Re-check settings, clamp the enabled fields, and merge into fresh metadata
    through `mergeAssistMetadataPatch`: when `forMessageID` matches the stored
    assist, only the newly generated fields are updated so a later recap write
    preserves an earlier suggestion (or its dismissal); when `forMessageID`
    changes, stale fields from the earlier turn are cleared. The OpenCode update
    endpoint has no compare-and-set operation; another writer after the final
    read is not guarded atomically.
-8. Whenever suggestion generation completes for a turn, `runtime.ts` records a
+9. Whenever suggestion generation completes for a turn, `runtime.ts` records a
    diagnostic entry via `recordSuggestionLog` (`persisted`, `empty`,
    `sanitized_out`, `script_mismatch`, `stale_discarded`, or `disabled`).
    Logging runs asynchronously on a best-effort path so write errors never
@@ -274,17 +288,45 @@ Model prose can surround generated JSON, so extraction scans earlier closing
 braces after a parse failure. Directory headers remain percent-encoded because
 OpenCode scopes sessions by `x-opencode-directory` and rejects non-ASCII headers.
 
+### Why suggestion-todos wiring reads only verified in-memory state
+
+`session-assist` runs after idle turns across active sessions, so reading
+`session-todos` synchronously via `peek` keeps latency zero when `todowrite` is
+off or a session's checklist has not been verified since the last reconnect or
+revert. Scoping strictly to the current `sessionId` prevents stale project-wide
+or cross-branch markdown checklists from leaking into follow-up prompts.
+
 ### Why suggestion predictions write to a bounded JSONL diagnostic log
 
 Skipping a suggestion logs nothing when it comes back empty, and reviewing
 whether prompt rules filter out unwanted pre-fills requires comparing raw model
-output against the assistant tail and post-processing outcome. `suggestion-log.ts`
-stores up to 500 entries (capped at 256 KB, keeping the newest lines and trimming
-older lines on append via temp-file rename) under `logs/session-assist-suggestions.jsonl`
-inside `OPENCHAMBER_DATA_DIR`, holding a 240-character assistant tail excerpt,
-raw and final suggestions, model ID, session and message IDs, and outcome.
+output against the assistant tail, post-processing outcome, and implicit user
+behavior. `suggestion-log.ts` stores up to 500 entries (capped at 256 KB,
+keeping the newest lines and trimming older lines on append via temp-file
+rename) under `logs/session-assist-suggestions.jsonl` inside
+`OPENCHAMBER_DATA_DIR`.
+
+The JSONL file holds two entry shapes joined offline by `(sessionId, forMessageID)`:
+
+- Generation (`kind: "generation"`, or omitted on legacy lines): `ts`,
+  `sessionId`, `forMessageID`, `model`, `assistantTail` (last 240 chars),
+  `rawSuggestion`, `finalSuggestion`, and `outcome` (`persisted`, `empty`,
+  `sanitized_out`, `script_mismatch`, `stale_discarded`, or `disabled`).
+- Implicit user outcome (`kind: "outcome"`, posted best-effort to
+  `POST /api/session-assist/outcome` from `useComposerSuggestion` and
+  `useComposerSubmission` through `packages/ui/src/lib/sessionAssistOutcome.ts`):
+  `ts`, `sessionId`, `forMessageID`, `suggestion` (max 500 chars), `outcome`
+  (`accepted`, `accepted_edited`, `dismissed`, or `overridden`), and bounded
+  `sentText` (max 240 chars, present only for `accepted_edited` and
+  `overridden`). Each `(sessionId, forMessageID)` emits at most one outcome.
+
 Writes serialize through an in-memory promise chain and swallow I/O failures so
-disk issues never block `session-assist`.
+disk or network issues never block generation, typing, or sending. Past outcomes
+are kept strictly offline for periodic review via
+`bun run --cwd packages/web session-assist:review` (`review-summary.ts`) and are
+never dynamically injected into the live small-model prompt. VS Code's webview
+returns an explicit `501` for `/api/session-assist/outcome` because the
+extension-only runtime does not host the server log.
 
 ### Why the metadata write is an injected seam and not an OpenCode route
 

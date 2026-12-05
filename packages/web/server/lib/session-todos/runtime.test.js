@@ -226,4 +226,29 @@ describe('session todos', () => {
     expect(await runtime.read(SESSION, DIRECTORY)).toMatchObject({ todos: [] });
     expect(messageReads()).toBe(1);
   });
+
+  it('peeks verified todos without triggering history reads and clears on revert or reconnect', async () => {
+    const dataDir = makeDataDir();
+    const { runtime, messageReads } = makeRuntime({ dataDir, pages: [[message(100, [todoCall(list(['From history', 'completed']))])]] });
+
+    expect(runtime.peek(SESSION, DIRECTORY)).toBeNull();
+    expect(messageReads()).toBe(0);
+
+    const live = list(['Active task', 'in_progress'], ['Next task', 'pending']);
+    callTodos(runtime, live);
+    expect(runtime.peek(SESSION, DIRECTORY)).toEqual(live);
+    expect(runtime.peek(SESSION, '/space/work')).toBeNull();
+    expect(runtime.peek(SESSION, '/other-repo')).toBeNull();
+    expect(messageReads()).toBe(0);
+
+    runtime.processPayload(wire('session.revert.staged', { sessionID: SESSION, revert: { messageID: 'msg_1' } }));
+    expect(runtime.peek(SESSION, DIRECTORY)).toBeNull();
+
+    await runtime.read(SESSION, DIRECTORY);
+    expect(runtime.peek(SESSION, DIRECTORY)).toEqual(list(['From history', 'completed']));
+    expect(messageReads()).toBe(1);
+
+    runtime.onConnected();
+    expect(runtime.peek(SESSION, DIRECTORY)).toBeNull();
+  });
 });

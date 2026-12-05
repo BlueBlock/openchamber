@@ -6,6 +6,8 @@ export const DEFAULT_SUGGESTION_LOG_FILENAME = 'session-assist-suggestions.jsonl
 export const DEFAULT_SUGGESTION_LOG_MAX_ENTRIES = 500;
 export const DEFAULT_SUGGESTION_LOG_MAX_BYTES = 256 * 1024;
 export const ASSISTANT_TAIL_MAX_CHARS = 240;
+export const SUGGESTION_LOG_TEXT_MAX_CHARS = 500;
+export const SENT_TEXT_MAX_CHARS = 240;
 
 export type SuggestionLogOutcome =
   | 'persisted'
@@ -15,7 +17,14 @@ export type SuggestionLogOutcome =
   | 'stale_discarded'
   | 'disabled';
 
+export type SuggestionUserOutcome =
+  | 'accepted'
+  | 'accepted_edited'
+  | 'dismissed'
+  | 'overridden';
+
 export interface SuggestionLogEntry {
+  kind?: 'generation';
   ts: string;
   sessionId: string;
   forMessageID: string;
@@ -26,7 +35,21 @@ export interface SuggestionLogEntry {
   outcome: SuggestionLogOutcome;
 }
 
-export type SuggestionLogRecordInput = Omit<SuggestionLogEntry, 'ts'> & { ts?: string };
+export interface SuggestionOutcomeLogEntry {
+  kind: 'outcome';
+  ts: string;
+  sessionId: string;
+  forMessageID: string;
+  suggestion: string;
+  outcome: SuggestionUserOutcome;
+  sentText?: string;
+}
+
+export type SuggestionLogRecordInput = Omit<SuggestionLogEntry, 'kind' | 'ts'> & { ts?: string | undefined };
+export type SuggestionOutcomeRecordInput = Omit<SuggestionOutcomeLogEntry, 'kind' | 'ts' | 'sentText'> & {
+  ts?: string | undefined;
+  sentText?: string | undefined;
+};
 
 export interface SuggestionLogFs {
   mkdir: (dirPath: string, options: { recursive: boolean }) => Promise<string | undefined | void>;
@@ -48,6 +71,13 @@ export function formatAssistantTail(text: string, maxChars = ASSISTANT_TAIL_MAX_
   if (!trimmed || maxChars <= 0) return '';
   if (trimmed.length <= maxChars) return trimmed;
   return trimmed.slice(-maxChars);
+}
+
+export function formatSentText(text: string, maxChars = SENT_TEXT_MAX_CHARS): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized || maxChars <= 0) return '';
+  if (normalized.length <= maxChars) return normalized;
+  return normalized.slice(0, maxChars);
 }
 
 const trimLinesToBounds = (lines: string[], maxEntries: number, maxBytes: number): string[] => {
@@ -72,18 +102,7 @@ export function createSuggestionLog({
   let queue: Promise<void> = Promise.resolve();
   let tempCounter = 0;
 
-  const append = async (input: SuggestionLogRecordInput): Promise<void> => {
-    const entry: SuggestionLogEntry = {
-      ts: input.ts ?? now().toISOString(),
-      sessionId: input.sessionId,
-      forMessageID: input.forMessageID,
-      model: input.model,
-      assistantTail: input.assistantTail,
-      rawSuggestion: input.rawSuggestion,
-      finalSuggestion: input.finalSuggestion,
-      outcome: input.outcome,
-    };
-    const nextLine = JSON.stringify(entry);
+  const appendLine = async (nextLine: string): Promise<void> => {
     let existingLines: string[] = [];
     try {
       const existing = await fs.readFile(filePath, 'utf8');
@@ -101,14 +120,46 @@ export function createSuggestionLog({
     await fs.rename(tempPath, filePath);
   };
 
-  const record = (input: SuggestionLogRecordInput): Promise<void> => {
-    const task = queue.then(() => append(input)).catch(() => {});
+  const enqueue = (buildLine: () => string): Promise<void> => {
+    const task = queue.then(() => appendLine(buildLine())).catch(() => {});
     queue = task;
     return task;
   };
 
+  const record = (input: SuggestionLogRecordInput): Promise<void> => enqueue(() => {
+    const entry: SuggestionLogEntry = {
+      kind: 'generation',
+      ts: input.ts ?? now().toISOString(),
+      sessionId: input.sessionId,
+      forMessageID: input.forMessageID,
+      model: input.model,
+      assistantTail: input.assistantTail,
+      rawSuggestion: input.rawSuggestion,
+      finalSuggestion: input.finalSuggestion,
+      outcome: input.outcome,
+    };
+    return JSON.stringify(entry);
+  });
+
+  const recordOutcome = (input: SuggestionOutcomeRecordInput): Promise<void> => enqueue(() => {
+    const includeSentText = input.outcome === 'accepted_edited' || input.outcome === 'overridden';
+    const entry: SuggestionOutcomeLogEntry = {
+      kind: 'outcome',
+      ts: input.ts ?? now().toISOString(),
+      sessionId: input.sessionId,
+      forMessageID: input.forMessageID,
+      suggestion: input.suggestion.replace(/\s+/g, ' ').trim().slice(0, SUGGESTION_LOG_TEXT_MAX_CHARS),
+      outcome: input.outcome,
+    };
+    if (includeSentText) {
+      entry.sentText = formatSentText(input.sentText ?? '');
+    }
+    return JSON.stringify(entry);
+  });
+
   return {
     filePath,
     record,
+    recordOutcome,
   };
 }

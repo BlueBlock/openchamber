@@ -39,6 +39,7 @@ import * as sessionActions from '@/sync/session-actions';
 import { useInlineCommentDraftStore, type InlineCommentDraft } from '@/stores/useInlineCommentDraftStore';
 import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { loadMagicPrompts } from '@/lib/magicPrompts';
+import { sessionAssistOutcomeTracker } from '@/lib/sessionAssistOutcome';
 import { captureRuntimeInstance, getRuntimeKey } from '@/lib/runtime-switch';
 import { createChatDraftIdentity, getChatDraftIdentityKey, type ChatDraftIdentity } from '@/lib/chatDraftPersistence';
 import { useBtwStore } from '@/stores/useBtwStore';
@@ -574,6 +575,9 @@ export function useComposerSubmission({
         if (unconfirmedSend) sendMessageOptions = { ...sendMessageOptions, progress: unconfirmedSend.progress };
 
         if (!queuedOnly) {
+            if (!isBtwActive && currentSessionId) {
+                sessionAssistOutcomeTracker.recordUserSend(currentSessionId, inputSnapshot.message || primaryText);
+            }
             clearDraft(chatDraftIdentity, takenComposerText);
             messageHistory.reset();
             setPromptHistorySearch(null);
