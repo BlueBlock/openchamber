@@ -1,5 +1,9 @@
+import fsPromises from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionAssistRuntime, mergeAssistMetadataPatch } from './runtime.js';
+import { ASSISTANT_TAIL_MAX_CHARS, createSuggestionLog, formatAssistantTail } from './suggestion-log.js';
 import { mergeMetadataPatch } from '../openchamber-sessions/session-metadata-store.js';
 import { createSessionLineage } from '../session-lineage.js';
 
@@ -759,6 +763,333 @@ describe('session assist runtime', () => {
       expect(mergeAssistMetadataPatch({ openchamber: { assist: { recap: 'R', forMessageID: 'msg_1', generatedAt: 1 } } }, null)).toEqual({
         openchamber: { assist: null },
       });
+    });
+  });
+
+  describe('createSuggestionLog', () => {
+    it('bounds assistantTail to the last 240 characters', () => {
+      const prefix = 'a'.repeat(50);
+      const tail = 'b'.repeat(ASSISTANT_TAIL_MAX_CHARS);
+      expect(formatAssistantTail(`  ${prefix}${tail}  `)).toBe(tail);
+      expect(formatAssistantTail('   ')).toBe('');
+    });
+
+    it('writes bounded JSONL entries respecting maxEntries and maxBytes', async () => {
+      vi.useRealTimers();
+      const tempDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'session-assist-log-'));
+      try {
+        const logPath = path.join(tempDir, 'logs', 'session-assist-suggestions.jsonl');
+        const log = createSuggestionLog({
+          filePath: logPath,
+          maxEntries: 3,
+          maxBytes: 400,
+          now: () => new Date('2026-12-05T10:00:00.000Z'),
+        });
+
+        await Promise.all([
+          log.record({
+            sessionId: 'ses_1',
+            forMessageID: 'msg_1',
+            model: 'p/m',
+            assistantTail: 'First done.',
+            rawSuggestion: 'One',
+            finalSuggestion: 'One',
+            outcome: 'persisted',
+          }),
+          log.record({
+            sessionId: 'ses_1',
+            forMessageID: 'msg_2',
+            model: 'p/m',
+            assistantTail: 'Second done.',
+            rawSuggestion: 'Two',
+            finalSuggestion: 'Two',
+            outcome: 'persisted',
+          }),
+          log.record({
+            sessionId: 'ses_1',
+            forMessageID: 'msg_3',
+            model: 'p/m',
+            assistantTail: 'Third done.',
+            rawSuggestion: '',
+            finalSuggestion: '',
+            outcome: 'empty',
+          }),
+        ]);
+
+        let lines = (await fsPromises.readFile(logPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+        expect(lines.length).toBeGreaterThanOrEqual(2);
+        expect(lines.at(-1)).toMatchObject({
+          ts: '2026-12-05T10:00:00.000Z',
+          sessionId: 'ses_1',
+          forMessageID: 'msg_3',
+          model: 'p/m',
+          outcome: 'empty',
+        });
+
+        await log.record({
+          sessionId: 'ses_1',
+          forMessageID: 'msg_4',
+          model: 'p/m',
+          assistantTail: 'Fourth done.',
+          rawSuggestion: 'Four',
+          finalSuggestion: 'Four',
+          outcome: 'persisted',
+        });
+
+        const raw = await fsPromises.readFile(logPath, 'utf8');
+        expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(400);
+        lines = raw.trim().split('\n').map((line) => JSON.parse(line));
+        expect(lines.length).toBeLessThanOrEqual(3);
+        expect(lines[0].forMessageID).not.toBe('msg_1');
+        expect(lines.at(-1).forMessageID).toBe('msg_4');
+      } finally {
+        await fsPromises.rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('never throws or rejects when filesystem calls fail', async () => {
+      const log = createSuggestionLog({
+        filePath: '/nonexistent/path/suggestions.jsonl',
+        fs: {
+          mkdir: async () => { throw new Error('disk full'); },
+          readFile: async () => { throw new Error('EACCES'); },
+          rename: async () => { throw new Error('rename failed'); },
+          writeFile: async () => { throw new Error('write failed'); },
+        },
+      });
+
+      await expect(log.record({
+        sessionId: 'ses_1',
+        forMessageID: 'msg_1',
+        model: null,
+        assistantTail: 'Done.',
+        rawSuggestion: '',
+        finalSuggestion: '',
+        outcome: 'empty',
+      })).resolves.toBeUndefined();
+    });
+  });
+
+  describe('suggestion diagnostic logging', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const stubChat = (records, sessionDir = '/repo') => vi.stubGlobal('fetch', vi.fn(async (input) => {
+      const url = new URL(String(input));
+      let body;
+      if (url.pathname === '/api/session/ses_1') body = { data: { id: 'ses_1', location: { directory: sessionDir } } };
+      else if (url.pathname === '/api/session/ses_1/message') body = { data: records.slice(0, Number(url.searchParams.get('limit'))), cursor: {} };
+      else throw new Error(`unexpected ${url.pathname}`);
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    it.each([
+      {
+        name: 'persisted',
+        reply: '{"suggestion":"  \\"Run the tests.\\"  "}',
+        expectedOutcome: 'persisted',
+        expectedRaw: '  "Run the tests."  ',
+        expectedFinal: 'Run the tests.',
+      },
+      {
+        name: 'empty',
+        reply: '{"suggestion":""}',
+        expectedOutcome: 'empty',
+        expectedRaw: '',
+        expectedFinal: '',
+      },
+      {
+        name: 'sanitized_out',
+        reply: '{"suggestion":"Yes, I can do that!"}',
+        expectedOutcome: 'sanitized_out',
+        expectedRaw: 'Yes, I can do that!',
+        expectedFinal: '',
+      },
+      {
+        name: 'script_mismatch',
+        reply: '{"suggestion":"Запустите тесты"}',
+        expectedOutcome: 'script_mismatch',
+        expectedRaw: 'Запустите тесты',
+        expectedFinal: '',
+      },
+    ])('logs $name outcome with expected metadata', async ({ reply, expectedOutcome, expectedRaw, expectedFinal }) => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const longTail = `${'x'.repeat(300)}tail-marker`;
+      stubChat([
+        { id: 'msg_idle', type: 'idle', outcome: 'succeeded' },
+        { id: 'msg_a', type: 'assistant', content: [{ type: 'text', text: longTail }], finish: 'stop', time: { completed: 2 }, model: { providerID: 'p', id: 'm' } },
+        { id: 'msg_u', type: 'user', text: 'Please check this.' },
+      ]);
+      const recordSuggestionLog = vi.fn(async () => {});
+      const persistSessionAssist = vi.fn(async () => undefined);
+
+      const { runtime, finished } = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        recordSuggestionLog,
+        evaluateTurn: async () => ({ recap: false, suggestion: true }),
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null, providerID: 'small-p', modelID: 'small-m' }),
+          generateSmallModelText: async () => ({ text: reply, providerID: 'small-p', modelID: 'small-m', source: 'settings' }),
+        }),
+      });
+
+      runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await finished();
+      await Promise.resolve();
+
+      expect(recordSuggestionLog).toHaveBeenCalledTimes(1);
+      const entry = recordSuggestionLog.mock.calls[0][0];
+      expect(entry.ts).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect(entry).toMatchObject({
+        sessionId: 'ses_1',
+        forMessageID: 'msg_a',
+        model: 'small-p/small-m',
+        rawSuggestion: expectedRaw,
+        finalSuggestion: expectedFinal,
+        outcome: expectedOutcome,
+      });
+      expect(entry.assistantTail.length).toBe(ASSISTANT_TAIL_MAX_CHARS);
+      expect(entry.assistantTail.endsWith('tail-marker')).toBe(true);
+    });
+
+    it('logs stale_discarded when session messages advance before persist and disabled when turned off', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      let messageCalls = 0;
+      const baseRecords = [
+        { id: 'msg_idle', type: 'idle', outcome: 'succeeded' },
+        { id: 'msg_a', type: 'assistant', content: [{ type: 'text', text: 'Finished step.' }], finish: 'stop', time: { completed: 2 }, model: { providerID: 'p', id: 'm' } },
+        { id: 'msg_u', type: 'user', text: 'Continue.' },
+      ];
+      vi.stubGlobal('fetch', vi.fn(async (input) => {
+        const url = new URL(String(input));
+        let body;
+        if (url.pathname === '/api/session/ses_1') body = { data: { id: 'ses_1', location: { directory: '/repo' } } };
+        else if (url.pathname === '/api/session/ses_1/message') {
+          messageCalls += 1;
+          const rows = messageCalls > 1
+            ? [{ id: 'msg_newer', type: 'user', text: 'Wait' }, ...baseRecords]
+            : baseRecords;
+          body = { data: rows.slice(0, Number(url.searchParams.get('limit'))), cursor: {} };
+        } else throw new Error(`unexpected ${url.pathname}`);
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+      }));
+
+      const recordSuggestionLog = vi.fn(async () => {});
+      const persistSessionAssist = vi.fn(async () => undefined);
+      let targets = { recap: false, suggestion: true };
+
+      const staleRuntime = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        recordSuggestionLog,
+        getTargets: () => targets,
+        evaluateTurn: async () => ({ recap: false, suggestion: true }),
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText: async () => ({ text: '{"suggestion":"Run tests"}' }),
+        }),
+      });
+
+      staleRuntime.runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await staleRuntime.finished();
+      await Promise.resolve();
+
+      expect(persistSessionAssist).not.toHaveBeenCalled();
+      expect(recordSuggestionLog).toHaveBeenCalledWith(expect.objectContaining({
+        outcome: 'stale_discarded',
+        rawSuggestion: 'Run tests',
+        finalSuggestion: '',
+      }));
+
+      vi.unstubAllGlobals();
+      stubChat(baseRecords);
+      targets = { recap: true, suggestion: true };
+      const disabledLog = vi.fn(async () => {});
+      const disabledRuntime = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        recordSuggestionLog: disabledLog,
+        getTargets: () => targets,
+        evaluateTurn: async () => ({ recap: false, suggestion: true }),
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText: async () => {
+            targets = { recap: true, suggestion: false };
+            return { text: '{"suggestion":"Run tests"}' };
+          },
+        }),
+      });
+
+      disabledRuntime.runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await disabledRuntime.finished();
+      await Promise.resolve();
+
+      expect(disabledLog).toHaveBeenCalledWith(expect.objectContaining({
+        outcome: 'disabled',
+        rawSuggestion: 'Run tests',
+        finalSuggestion: '',
+      }));
+    });
+
+    it('skips suggestion logging on recap-only runs and never fails when the logger rejects', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      stubChat([
+        { id: 'msg_idle', type: 'idle', outcome: 'succeeded' },
+        { id: 'msg_a', type: 'assistant', content: [{ type: 'text', text: 'Done.' }], finish: 'stop', time: { completed: 2 }, model: { providerID: 'p', id: 'm' } },
+        { id: 'msg_u', type: 'user', text: 'Check' },
+      ]);
+      const recapOnlyLog = vi.fn(async () => {});
+      const persistSessionAssist = vi.fn(async () => undefined);
+
+      const recapRuntime = makeRuntime({
+        quietMs: 0,
+        suggestionQuietMs: 60_000,
+        persistSessionAssist,
+        recordSuggestionLog: recapOnlyLog,
+        getTargets: () => ({ recap: true, suggestion: false }),
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText: async () => ({ text: '{"recap":"Checked status."}' }),
+        }),
+      });
+
+      recapRuntime.runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await recapRuntime.finished();
+      await Promise.resolve();
+
+      expect(persistSessionAssist).toHaveBeenCalledTimes(1);
+      expect(recapOnlyLog).not.toHaveBeenCalled();
+
+      const failingRuntime = makeRuntime({
+        quietMs: 60_000,
+        suggestionQuietMs: 0,
+        persistSessionAssist,
+        recordSuggestionLog: async () => { throw new Error('log write failed'); },
+        evaluateTurn: async () => ({ recap: false, suggestion: true }),
+        buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
+        getSmallModelService: async () => ({
+          describeSmallModel: async () => ({ inputCharBudget: 20_000, inputTokenCap: null }),
+          generateSmallModelText: async () => ({ text: '{"suggestion":"Run tests"}' }),
+        }),
+      });
+
+      failingRuntime.runtime.processPayload(idle());
+      await vi.advanceTimersByTimeAsync(0);
+      await failingRuntime.finished();
+      await Promise.resolve();
+
+      expect(persistSessionAssist).toHaveBeenCalledTimes(2);
     });
   });
 });

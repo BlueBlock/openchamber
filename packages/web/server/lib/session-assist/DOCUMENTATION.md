@@ -14,6 +14,8 @@ unchanged; an empty suggestion is a successful outcome.
 - `activity.ts` reduces tool parts to the short record of what ran in a turn:
   names and outcomes, never outputs.
 - `prompt.ts` owns the generation instructions and total input budget.
+- `suggestion-log.ts` owns the bounded, best-effort JSONL log of suggestion
+  predictions and outcomes under the OpenChamber data directory.
 - `../small-model/DOCUMENTATION.md` owns provider/auth resolution, generation,
   output limits, and overflow behavior.
 
@@ -169,7 +171,12 @@ model context is small. Page/count bounds are not a network-byte quota.
    requested work, an assistant mid-task stop where it announced an action and
    stopped before running it, an offer or plan from the last reply, or an
    obvious follow-up such as running tests or committing changes; genuine user
-   choices or wrapped-up turns return an empty suggestion. Before persisting,
+   choices, optional multi-item backlog or "loose threads" lists, and closing
+   turns after a completed commit, push, or final green verification return an
+   empty suggestion unless one concrete next step directly continues the
+   user's request. Suggestions also avoid mutating or destructive actions on
+   uninspected stashes, branches, commits, or files, favoring an inspection
+   step or an empty suggestion. Before persisting,
    `sanitizeSuggestion` strips speaker prefixes, balanced outer quotes, empty
    sentinels, and unambiguous assistant-voice role inversions. This is model
    judgment plus deterministic output filtering, not authorization enforcement
@@ -184,6 +191,11 @@ model context is small. Page/count bounds are not a network-byte quota.
    changes, stale fields from the earlier turn are cleared. The OpenCode update
    endpoint has no compare-and-set operation; another writer after the final
    read is not guarded atomically.
+8. Whenever suggestion generation completes for a turn, `runtime.ts` records a
+   diagnostic entry via `recordSuggestionLog` (`persisted`, `empty`,
+   `sanitized_out`, `script_mismatch`, `stale_discarded`, or `disabled`).
+   Logging runs asynchronously on a best-effort path so write errors never
+   interrupt suggestion delivery.
 
 `onPendingChange` reports when a session starts waiting for its assist (the
 turn end, unless the recap and the suggestion are both off) and when the wait
@@ -261,6 +273,18 @@ assist retirement.
 Model prose can surround generated JSON, so extraction scans earlier closing
 braces after a parse failure. Directory headers remain percent-encoded because
 OpenCode scopes sessions by `x-opencode-directory` and rejects non-ASCII headers.
+
+### Why suggestion predictions write to a bounded JSONL diagnostic log
+
+Skipping a suggestion logs nothing when it comes back empty, and reviewing
+whether prompt rules filter out unwanted pre-fills requires comparing raw model
+output against the assistant tail and post-processing outcome. `suggestion-log.ts`
+stores up to 500 entries (capped at 256 KB, keeping the newest lines and trimming
+older lines on append via temp-file rename) under `logs/session-assist-suggestions.jsonl`
+inside `OPENCHAMBER_DATA_DIR`, holding a 240-character assistant tail excerpt,
+raw and final suggestions, model ID, session and message IDs, and outcome.
+Writes serialize through an in-memory promise chain and swallow I/O failures so
+disk issues never block `session-assist`.
 
 ### Why the metadata write is an injected seam and not an OpenCode route
 

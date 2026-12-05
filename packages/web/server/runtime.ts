@@ -104,6 +104,7 @@ import { createTurnStartReader } from './lib/opencode/turn-start.js';
 import { createSessionActivityProbe } from './lib/opencode/session-activity.js';
 import { createDesktopActivity, createDesktopWorkReaders } from './lib/desktop-host/work.js';
 import { createSessionAssistRuntime, mergeAssistMetadataPatch } from './lib/session-assist/runtime.js';
+import { createSuggestionLog, DEFAULT_SUGGESTION_LOG_FILENAME } from './lib/session-assist/suggestion-log.js';
 import { createSessionGoalRuntime } from './lib/session-goal/runtime.js';
 import { announceGoalPatch, announcingGoalPatches, createGoalPersistence } from './lib/session-goal/interruption.js';
 import { createSessionTodosRuntime } from './lib/session-todos/runtime.js';
@@ -1069,6 +1070,10 @@ const turnDurationRecorder = createTurnDurationRecorder({
   isChildSession: (sessionID) => sessionLineage.isChild(sessionID),
 });
 
+const sessionAssistSuggestionLog = createSuggestionLog({
+  filePath: path.join(OPENCHAMBER_DATA_DIR, 'logs', DEFAULT_SUGGESTION_LOG_FILENAME),
+});
+
 const sessionAssistRuntime = createSessionAssistRuntime({
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
@@ -1082,6 +1087,7 @@ const sessionAssistRuntime = createSessionAssistRuntime({
     type: 'openchamber:session-assist',
     properties: { sessionID: sessionId, directory: directory || null, pending },
   }),
+  recordSuggestionLog: sessionAssistSuggestionLog.record,
 });
 
 const sessionGoalRuntime = createSessionGoalRuntime({

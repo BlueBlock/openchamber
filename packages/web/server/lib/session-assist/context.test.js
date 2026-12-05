@@ -406,10 +406,14 @@ describe('session assist context', () => {
     expect(suggestionOnly).not.toContain('"recap"');
     expect(suggestionOnly).toContain('pre-filled into the user\'s chat input box');
     expect(suggestionOnly).toContain('Never start suggestion with assistant-style openings');
+    expect(suggestionOnly).toContain('loose threads');
+    expect(suggestionOnly).toContain('Bias closing turns toward ""');
+    expect(suggestionOnly).toContain('Never suggest mutating or destructive actions');
 
     const recapOnly = buildAssistSystemPrompt({ recap: true, suggestion: false });
     expect(recapOnly).toContain('"recap"');
     expect(recapOnly).not.toContain('"suggestion"');
+    expect(recapOnly).not.toContain('loose threads');
   });
 
   it('sanitizes wrappers and rejects assistant role inversions without dropping valid user prompts', () => {

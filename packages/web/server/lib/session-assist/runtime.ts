@@ -8,6 +8,8 @@ import { sessionParentId } from '../session-lineage.js';
 import { loadAssistContext, newestContentId } from './context.js';
 import { buildAssistPrompt, buildAssistSystemPrompt, sanitizeSuggestion } from './prompt.js';
 import type { AssistTargets } from './contracts.js';
+import { formatAssistantTail } from './suggestion-log.js';
+import type { SuggestionLogEntry, SuggestionLogOutcome } from './suggestion-log.js';
 import type { createSessionLineage } from '../session-lineage.js';
 import type { TurnEndInput, TurnNotificationTargets, TurnNotificationVerdict } from '../session-work/runtime.js';
 import { fittingChars } from '../small-model/input-budget.js';
@@ -43,6 +45,7 @@ export interface SessionAssistOptions {
   evaluateTurn?: ((input: TurnEndInput) => Promise<AssistTargets | null>) | null;
   lineage?: Pick<ReturnType<typeof createSessionLineage>, 'remember' | 'isChild'> | null;
   onPendingChange?: (change: { sessionId: string; directory: string | undefined; pending: boolean }) => void;
+  recordSuggestionLog?: ((entry: SuggestionLogEntry) => void | Promise<void>) | null;
 }
 
 export interface AssistEvent {
@@ -220,6 +223,7 @@ export const createSessionAssistRuntime = ({
   evaluateTurn = null,
   lineage = null,
   onPendingChange = () => {},
+  recordSuggestionLog = null,
 }: SessionAssistOptions) => {
   const timers = new Map<string, SessionTimers>();
   const gates = new Map<string, { armedAt: number }>();
@@ -362,44 +366,113 @@ export const createSessionAssistRuntime = ({
     }
     checkCurrent();
     const structured = extractJsonObject(generated?.text);
+    const rawSuggestion = targets.suggestion && isString(structured?.suggestion) ? structured.suggestion : '';
     let recap = targets.recap && isString(structured?.recap) ? structured.recap.trim().slice(0, RECAP_CHAR_LIMIT) : '';
     let suggestion = targets.suggestion && isString(structured?.suggestion)
       ? sanitizeSuggestion(structured.suggestion, SUGGESTION_CHAR_LIMIT)
       : '';
+    let suggestionOutcome: SuggestionLogOutcome | null = null;
+    if (targets.suggestion) {
+      if (!rawSuggestion.trim()) {
+        suggestionOutcome = 'empty';
+      } else if (!suggestion) {
+        suggestionOutcome = 'sanitized_out';
+      }
+    }
     const hasCyrillic = (text: string) => /[\u0400-\u04FF]/.test(text);
     const hasCjk = (text: string) => /[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(text);
     const scriptMismatch = (text: string) => prompt.language && ((hasCyrillic(text) && !hasCyrillic(prompt.language))
       || (hasCjk(text) && !hasCjk(prompt.language)));
     if (recap && scriptMismatch(recap)) recap = '';
-    if (suggestion && scriptMismatch(suggestion)) suggestion = '';
-    if (!recap && !suggestion) return;
-    const latestPage = await client.message.list({ sessionID: sessionId, limit: TAIL_RECHECK_LIMIT, order: 'desc' }, requestOptions());
-    checkCurrent();
-    if (newestContentId(latestPage?.data) !== last.id) return;
-    const freshSession = await client.session.get({ sessionID: sessionId }, requestOptions());
-    checkCurrent();
-    if (freshSession?.id !== sessionId || freshSession.revert?.messageID || freshSession.location?.directory !== session.location?.directory) return;
-    if (await isSessionArchived(sessionId)) return;
-    checkCurrent();
-    const enabled = getTargets();
-    if (!enabled.recap || !allowed.recap) recap = '';
-    if (!enabled.suggestion || !allowed.suggestion) suggestion = '';
-    if (!recap && !suggestion) return;
-    const assistPatch: SessionAssistPatch = {
-      forMessageID: last.id,
-      generatedAt: Date.now(),
+    if (suggestion && scriptMismatch(suggestion)) {
+      suggestion = '';
+      suggestionOutcome = 'script_mismatch';
+    }
+    const modelRef = (() => {
+      const providerID = isString(generated?.providerID)
+        ? generated.providerID.trim()
+        : isString(described.providerID)
+          ? described.providerID.trim()
+          : '';
+      const modelID = isString(generated?.modelID)
+        ? generated.modelID.trim()
+        : isString(described.modelID)
+          ? described.modelID.trim()
+          : '';
+      if (providerID && modelID) return `${providerID}/${modelID}`;
+      return modelID || providerID || null;
+    })();
+    const assistantTail = formatAssistantTail(last.text);
+    let suggestionLogged = false;
+    const emitSuggestionLog = (outcome: SuggestionLogOutcome, finalSuggestion: string) => {
+      if (!targets.suggestion || suggestionLogged || !recordSuggestionLog) return;
+      suggestionLogged = true;
+      void Promise.resolve()
+        .then(() => recordSuggestionLog({
+          ts: new Date().toISOString(),
+          sessionId,
+          forMessageID: last.id,
+          model: modelRef,
+          assistantTail,
+          rawSuggestion,
+          finalSuggestion,
+          outcome,
+        }))
+        .catch(() => {});
     };
-    if (recap) assistPatch.recap = recap;
-    if (suggestion) assistPatch.suggestion = suggestion;
-    await persistSessionAssist?.(sessionId, directory, assistPatch);
-    if (signal.aborted) {
-      if (!stopped) {
-        Promise.resolve(persistSessionAssist?.(sessionId, directory, null))
-          .catch(() => console.warn('[session-assist] failed to retire an aborted assist'));
-      }
+    if (!recap && !suggestion) {
+      emitSuggestionLog(suggestionOutcome ?? 'empty', '');
       return;
     }
-    persisted.set(sessionId, directory);
+    try {
+      const latestPage = await client.message.list({ sessionID: sessionId, limit: TAIL_RECHECK_LIMIT, order: 'desc' }, requestOptions());
+      checkCurrent();
+      if (newestContentId(latestPage?.data) !== last.id) {
+        emitSuggestionLog(suggestion ? 'stale_discarded' : (suggestionOutcome ?? 'empty'), '');
+        return;
+      }
+      const freshSession = await client.session.get({ sessionID: sessionId }, requestOptions());
+      checkCurrent();
+      if (freshSession?.id !== sessionId || freshSession.revert?.messageID || freshSession.location?.directory !== session.location?.directory) {
+        emitSuggestionLog(suggestion ? 'stale_discarded' : (suggestionOutcome ?? 'empty'), '');
+        return;
+      }
+      if (await isSessionArchived(sessionId)) {
+        emitSuggestionLog(suggestion ? 'stale_discarded' : (suggestionOutcome ?? 'empty'), '');
+        return;
+      }
+      checkCurrent();
+      const enabled = getTargets();
+      if (!enabled.recap || !allowed.recap) recap = '';
+      if (!enabled.suggestion || !allowed.suggestion) {
+        if (suggestion) suggestionOutcome = 'disabled';
+        suggestion = '';
+      }
+      if (!recap && !suggestion) {
+        emitSuggestionLog(suggestionOutcome ?? 'empty', '');
+        return;
+      }
+      const assistPatch: SessionAssistPatch = {
+        forMessageID: last.id,
+        generatedAt: Date.now(),
+      };
+      if (recap) assistPatch.recap = recap;
+      if (suggestion) assistPatch.suggestion = suggestion;
+      await persistSessionAssist?.(sessionId, directory, assistPatch);
+      if (signal.aborted) {
+        emitSuggestionLog(suggestion ? 'stale_discarded' : (suggestionOutcome ?? 'empty'), '');
+        if (!stopped) {
+          Promise.resolve(persistSessionAssist?.(sessionId, directory, null))
+            .catch(() => console.warn('[session-assist] failed to retire an aborted assist'));
+        }
+        return;
+      }
+      emitSuggestionLog(suggestion ? 'persisted' : (suggestionOutcome ?? 'empty'), suggestion);
+      persisted.set(sessionId, directory);
+    } catch (error) {
+      emitSuggestionLog(suggestion ? 'stale_discarded' : (suggestionOutcome ?? 'empty'), '');
+      throw error;
+    }
   };
 
   const startGeneration = (sessionId: string, directory: string, armedAt: number, allowed: AssistTargets) => {
