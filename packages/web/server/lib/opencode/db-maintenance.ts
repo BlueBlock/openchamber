@@ -94,7 +94,7 @@ export interface DbMaintenanceOptions {
   dbPath?: string;
   settings: DbMaintenanceSettings;
   force?: boolean;
-  topUpStatus?: 'skipped' | 'scheduled' | 'unsafe' | 'unavailable';
+  topUpStatus?: 'skipped' | 'imported' | 'scheduled' | 'unsafe' | 'unavailable';
   archivedSessionIds?: Iterable<string>;
   pinnedSessionIds?: Iterable<string>;
   fileSystem?: Pick<typeof fs, 'existsSync' | 'statSync' | 'copyFileSync' | 'readdirSync' | 'rmSync'>;
