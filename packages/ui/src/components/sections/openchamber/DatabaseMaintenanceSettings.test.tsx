@@ -205,11 +205,11 @@ describe('DatabaseMaintenanceSettings', () => {
       );
       expect(trigger).toBeTruthy();
       await act(async () => {
-        trigger?.dispatchEvent(new dom.PointerEvent('pointerdown', { bubbles: true, pointerId: 1, pointerType: 'mouse' }));
-        trigger?.dispatchEvent(new dom.MouseEvent('mousedown', { bubbles: true }));
-        trigger?.dispatchEvent(new dom.PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse' }));
-        trigger?.dispatchEvent(new dom.MouseEvent('mouseup', { bubbles: true }));
-        trigger?.dispatchEvent(new dom.MouseEvent('click', { bubbles: true }));
+        trigger?.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, pointerId: 1, pointerType: 'mouse' }));
+        trigger?.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+        trigger?.dispatchEvent(new window.PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse' }));
+        trigger?.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }));
+        trigger?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
       });
       await settle();
 
@@ -218,10 +218,10 @@ describe('DatabaseMaintenanceSettings', () => {
       );
       expect(option).toBeTruthy();
       await act(async () => {
-        option?.dispatchEvent(new dom.PointerEvent('pointerdown', { bubbles: true, pointerId: 1, pointerType: 'mouse' }));
-        option?.dispatchEvent(new dom.MouseEvent('mousedown', { bubbles: true }));
-        option?.dispatchEvent(new dom.PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse' }));
-        option?.dispatchEvent(new dom.MouseEvent('mouseup', { bubbles: true }));
+        option?.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, pointerId: 1, pointerType: 'mouse' }));
+        option?.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+        option?.dispatchEvent(new window.PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse' }));
+        option?.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }));
         option?.click();
       });
       await settle();

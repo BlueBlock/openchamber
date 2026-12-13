@@ -24,6 +24,8 @@ declare module "bun:test" {
     toHaveLength(expected: number): void;
     toHaveBeenCalled(): void;
     toHaveBeenCalledTimes(expected: number): void;
+    toHaveBeenCalledWith(...expected: unknown[]): void;
+    toHaveBeenLastCalledWith(...expected: unknown[]): void;
     toBeInstanceOf(expected: unknown): void;
     toHaveProperty(path: string): void;
     not: {
@@ -33,6 +35,7 @@ declare module "bun:test" {
       toContain(expected: unknown): void;
       toBeNull(): void;
       toHaveProperty(path: string): void;
+      toThrow(expected?: string | RegExp | (new (...args: never[]) => object)): void;
     };
   }
   export function expect(value: unknown): ExpectResult;
