@@ -42,13 +42,9 @@ const wrapSyncStore = (store: MessageSearchStore): AsyncMessageSearchStore => ({
   search: async (...args) => store.search(...args),
   searchSessions: async (...args) => store.searchSessions(...args),
   optimizeFts: async () => store.optimizeFts(),
-<<<<<<< HEAD
-  close: async (...args) => store.close(...args),
-=======
   stats: async () => store.stats(),
   compact: async (...args) => store.compact(...args),
-  close: async () => store.close(),
->>>>>>> 192e48d77c (feat(storage): add automatic SQLite maintenance and retention pruning)
+  close: async (...args) => store.close(...args),
 });
 
 const reconstructError = (name: string | undefined, message: string): Error => {
