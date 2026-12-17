@@ -23,7 +23,7 @@
     "@opencode/util": "2.5.1",
     "effect": "4.1.0",
     "electron": "^45.6.1",
-    "electron-builder": "^26.0.0",
+    "electron-builder": "^26.18.1",
     "node-abi": "^4.40.0"
   },
   "trustedDependencies": [

@@ -150,8 +150,8 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
-    "express": "^5.1.0",
-    "http-proxy-middleware": "^3.0.5",
+    "express": "^5.3.0",
+    "http-proxy-middleware": "^3.0.11",
     "next-themes": "^0.4.6",
     "node-pty": "1.2.0-beta.19",
     "react": "^19.1.1",
@@ -161,7 +161,7 @@
     "simple-git": "^4.0.2",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.3.1",
-    "yaml": "^2.8.1",
+    "yaml": "^2.8.3",
     "zod": "^4.6.7",
     "zustand": "^5.0.8"
   },
@@ -178,7 +178,9 @@
     "@codemirror/lint": "6.9.8",
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.44.3"
+    "@codemirror/view": "6.44.3",
+    "ws": "^8.23.2",
+    "protobufjs": "^7.6.6"
   },
   "devDependencies": {
     "@clack/prompts": "^1.1.0",
@@ -198,7 +200,7 @@
     "node-addon-api": "8.9.2",
     "nodemon": "^3.1.7",
     "oxlint": "1.98.0",
-    "sharp": "^0.35.0",
+    "sharp": "^0.35.5",
     "tailwindcss": "^4.0.0",
     "tsx": "^4.20.6",
     "tw-animate-css": "^1.3.8",
